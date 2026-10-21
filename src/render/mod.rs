@@ -85,7 +85,7 @@ pub fn arc(cx: f32, cy: f32, r: f32, start: f32, sweep: f32) -> Option<SkPath> {
 fn fmt_time(fmt: &str, locale: chrono::Locale) -> String {
     let mut s = String::new();
     if write!(s, "{}", chrono::Local::now().format_localized(fmt, locale)).is_err() {
-        return "formato inválido".into();
+        return crate::i18n::t("invalid format").into();
     }
     s
 }
@@ -160,7 +160,7 @@ impl Renderer {
 
     fn widget(&mut self, w: &Widget, dir: &Path, snap: &Snapshot, hub: &SensorHub) -> Result<Option<Pixmap>, String> {
         let (pw, ph) = (w.w.round().max(1.0) as u32, w.h.round().max(1.0) as u32);
-        let mut pm = Pixmap::new(pw, ph).ok_or("tamanho inválido")?;
+        let mut pm = Pixmap::new(pw, ph).ok_or("invalid size")?;
         let (fw, fh) = (pw as f32, ph as f32);
         match &w.kind {
             WidgetKind::Text { text, style } => {

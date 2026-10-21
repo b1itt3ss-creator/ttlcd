@@ -34,6 +34,13 @@ pub struct Status {
     pub frame_kb: f32,
 }
 
+impl Status {
+    /// State message in the current UI language.
+    pub fn message_text(&self) -> String {
+        crate::i18n::t_dyn(&self.message)
+    }
+}
+
 impl Default for Status {
     fn default() -> Self {
         Self { state: State::Searching, serial: String::new(), firmware: String::new(), props: None, message: String::new(), fps: 0.0, send_ms: 0.0, frame_kb: 0.0 }
@@ -260,9 +267,9 @@ impl Worker {
             .filter(|d| self.cfg.serial.as_ref().map_or(true, |s| &d.serial == s))
             .filter(|d| d.usage_page == 0 || d.usage_page >= 0xff00)
             .collect();
-        let d = list.first().ok_or("LCD Thermaltake não encontrado")?;
+        let d = list.first().ok_or("Thermaltake LCD not found")?;
         self.log(&format!("open {} pid {:04x} sn {}", d.path, d.product_id, d.serial));
-        let dev = HidDevice::open(&d.path).map_err(|e| format!("abrir {}: {e}", d.path))?;
+        let dev = HidDevice::open(&d.path).map_err(|e| format!("open {}: {e}", d.path))?;
         self.conn = Some(Conn { dev, reader: p::FrameReader::default(), seq: 0 });
         self.status.lock().unwrap().serial = d.serial.clone();
         Ok(())
@@ -286,11 +293,11 @@ impl Worker {
         }
         let asleep = props["brightness"].as_i64() == Some(0) || props["bootFinish"].as_i64() == Some(0);
         if asleep {
-            self.set_state(State::Waking, "acordando a tela");
+            self.set_state(State::Waking, "waking the screen");
             let _ = self.command("power", Some(r#"{"event":"resume"}"#), 1, Duration::from_millis(500));
             thread::sleep(Duration::from_millis(500));
         }
-        self.set_state(State::Waking, "ativando modo tempo real");
+        self.set_state(State::Waking, "enabling real-time mode");
         self.command("realtimeDisplay", Some(r#"{"enable":true}"#), 15, Duration::from_secs(1))?;
         let b = format!(r#"{{"value":{}}}"#, self.cfg.brightness.min(100));
         let _ = self.command("brightness", Some(&b), 2, Duration::from_millis(300));
@@ -298,7 +305,7 @@ impl Worker {
             let r = format!(r#"{{"degree":{}}}"#, self.cfg.rotation);
             let _ = self.command("rotate", Some(&r), 2, Duration::from_millis(300));
         }
-        self.set_state(State::Ready, "transmitindo");
+        self.set_state(State::Ready, "streaming");
         self.last_sent = Instant::now() - Duration::from_secs(10);
         self.sent_seq = 0;
         Ok(())
@@ -367,7 +374,7 @@ impl Worker {
                 if self.conn.is_some() {
                     let _ = self.request("power", Some(r#"{"event":"suspend"}"#), Duration::from_millis(1500));
                 }
-                self.set_state(State::Suspended, "painel desligado");
+                self.set_state(State::Suspended, "screen off");
             }
             Cmd::Resume => {
                 self.suspended = false;
@@ -445,7 +452,7 @@ impl Worker {
             };
             if let Some(f) = frame {
                 if let Err(e) = self.send_frame(&f) {
-                    self.disconnect(&format!("envio falhou: {e}"));
+                    self.disconnect(&format!("send failed: {e}"));
                 } else {
                     self.last_frame = Some(f);
                 }

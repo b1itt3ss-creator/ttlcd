@@ -177,15 +177,15 @@ pub enum WidgetKind {
 impl WidgetKind {
     pub fn type_name(&self) -> &'static str {
         match self {
-            WidgetKind::Text { .. } => "Texto",
+            WidgetKind::Text { .. } => "Text",
             WidgetKind::Sensor { .. } => "Sensor",
-            WidgetKind::Clock { .. } => "Relógio",
-            WidgetKind::Gauge { .. } => "Medidor",
-            WidgetKind::Bar { .. } => "Barra",
-            WidgetKind::Graph { .. } => "Gráfico",
-            WidgetKind::Image { .. } => "Imagem",
-            WidgetKind::Media { .. } => "GIF/Vídeo",
-            WidgetKind::Shape { .. } => "Forma",
+            WidgetKind::Clock { .. } => "Clock",
+            WidgetKind::Gauge { .. } => "Gauge",
+            WidgetKind::Bar { .. } => "Bar",
+            WidgetKind::Graph { .. } => "Graph",
+            WidgetKind::Image { .. } => "Image",
+            WidgetKind::Media { .. } => "GIF/Video",
+            WidgetKind::Shape { .. } => "Shape",
         }
     }
     pub fn sensor(&self) -> Option<&str> {
@@ -230,7 +230,7 @@ pub struct Widget {
 
 impl Default for Widget {
     fn default() -> Self {
-        Self { id: 0, name: String::new(), x: 0.0, y: 0.0, w: 100.0, h: 50.0, rotation: 0.0, opacity: 1.0, visible: true, locked: false, kind: WidgetKind::Text { text: "Texto".into(), style: TextStyle::default() } }
+        Self { id: 0, name: String::new(), x: 0.0, y: 0.0, w: 100.0, h: 50.0, rotation: 0.0, opacity: 1.0, visible: true, locked: false, kind: WidgetKind::Text { text: "Text".into(), style: TextStyle::default() } }
     }
 }
 
@@ -264,7 +264,7 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self { format: 1, name: "Novo tema".into(), width: 720, height: 720, fps: 30, background: Background::default(), widgets: vec![], next_id: 1 }
+        Self { format: 1, name: "New theme".into(), width: 720, height: 720, fps: 30, background: Background::default(), widgets: vec![], next_id: 1 }
     }
 }
 
@@ -273,7 +273,7 @@ impl Theme {
         w.id = self.next_id;
         self.next_id += 1;
         if w.name.is_empty() {
-            w.name = format!("{} {}", w.kind.type_name(), w.id);
+            w.name = format!("{} {}", crate::i18n::t(w.kind.type_name()), w.id);
         }
         self.widgets.push(w);
         self.next_id - 1

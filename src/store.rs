@@ -24,6 +24,8 @@ pub struct Settings {
     pub locale: String,
     pub snap_grid: f32,
     pub cpu_sensor_asked: bool,
+    /// UI language: "en" (default) or "pt"
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -39,9 +41,10 @@ impl Default for Settings {
             keep_running_on_close: false,
             output_enabled: true,
             pid: String::new(),
-            locale: "pt_BR".into(),
+            locale: String::new(),
             snap_grid: 10.0,
             cpu_sensor_asked: false,
+            language: "en".into(),
         }
     }
 }
@@ -64,8 +67,15 @@ impl Settings {
         fs::create_dir_all(config_dir())?;
         atomic_write(&config_dir().join("settings.json"), serde_json::to_string_pretty(self)?.as_bytes())
     }
+    /// Date locale: explicit setting, or derived from the UI language.
+    pub fn locale_code(&self) -> &str {
+        if !self.locale.is_empty() {
+            return &self.locale;
+        }
+        if self.language.starts_with("pt") { "pt_BR" } else { "en_US" }
+    }
     pub fn locale(&self) -> chrono::Locale {
-        chrono::Locale::try_from(self.locale.as_str()).unwrap_or(chrono::Locale::pt_BR)
+        chrono::Locale::try_from(self.locale_code()).unwrap_or(chrono::Locale::en_US)
     }
 }
 
@@ -78,7 +88,7 @@ fn atomic_write(p: &Path, data: &[u8]) -> std::io::Result<()> {
 pub fn slug(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
-    if s.is_empty() { "tema".into() } else { s }
+    if s.is_empty() { "theme".into() } else { s }
 }
 
 #[derive(Clone, Debug)]
@@ -130,7 +140,7 @@ pub fn create_theme(t: &Theme) -> std::io::Result<String> {
 }
 
 pub fn duplicate_theme(id: &str, new_name: &str) -> std::io::Result<String> {
-    let (mut t, dir) = load_theme(id).ok_or_else(|| std::io::Error::other("tema não encontrado"))?;
+    let (mut t, dir) = load_theme(id).ok_or_else(|| std::io::Error::other(crate::i18n::t("theme not found")))?;
     t.name = new_name.to_string();
     let nid = create_theme(&t)?;
     copy_media(&dir, &themes_dir().join(&nid))?;
@@ -154,7 +164,7 @@ pub fn delete_theme(id: &str) -> std::io::Result<()> {
 /// Copy a media file into the theme folder ("upload"); returns the relative name stored in the theme.
 pub fn import_media(theme_dir: &Path, src: &Path) -> std::io::Result<String> {
     fs::create_dir_all(theme_dir)?;
-    let stem = src.file_stem().map(|s| slug(&s.to_string_lossy())).unwrap_or_else(|| "midia".into());
+    let stem = src.file_stem().map(|s| slug(&s.to_string_lossy())).unwrap_or_else(|| "media".into());
     let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut name = format!("{stem}.{ext}");
     let mut i = 2;
@@ -199,7 +209,7 @@ pub fn ensure_presets() {
     if !list_themes().is_empty() {
         return;
     }
-    for t in crate::presets::all() {
+    for t in crate::presets::all(crate::i18n::is_pt()) {
         let _ = create_theme(&t);
     }
 }

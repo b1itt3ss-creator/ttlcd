@@ -9,7 +9,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $ver = (Select-String -Path "$root\Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $dist = "$root\dist"
 Remove-Item -Recurse -Force $dist -ErrorAction SilentlyContinue
-$common = @("$root\README.md", "$root\LICENSE", "$root\THIRD-PARTY-NOTICES.md")
+$common = @("$root\README.md", "$root\README.pt-BR.md", "$root\LICENSE", "$root\THIRD-PARTY-NOTICES.md")
 
 # Windows
 $w = "$dist\ttlcd-$ver-windows-x64"
@@ -18,7 +18,7 @@ Copy-Item "$root\target\release\ttlcd.exe", "$root\vendor\windows\ffmpeg.exe" $w
 Copy-Item -Recurse "$root\vendor\windows\sensores" "$w\sensores"
 Copy-Item $common $w
 Copy-Item "$root\LICENSES\*" "$w\LICENSES"
-Copy-Item "$root\docs\PROTOCOL.md" "$w\docs"
+Copy-Item "$root\docs\PROTOCOL.md", "$root\docs\PROTOCOL.pt-BR.md" "$w\docs"
 Compress-Archive -Path "$w\*" -DestinationPath "$dist\ttlcd-$ver-windows-x64.zip" -CompressionLevel Optimal
 
 # Linux
@@ -28,7 +28,7 @@ Copy-Item "$root\target\x86_64-unknown-linux-gnu\release\ttlcd", "$root\vendor\l
 Copy-Item "$root\packaging\linux\*" $l
 Copy-Item $common $l
 Copy-Item "$root\LICENSES\*" "$l\LICENSES"
-Copy-Item "$root\docs\PROTOCOL.md" "$l\docs"
+Copy-Item "$root\docs\PROTOCOL.md", "$root\docs\PROTOCOL.pt-BR.md" "$l\docs"
 tar -czf "$dist\ttlcd-$ver-linux-x64.tar.gz" -C $dist "ttlcd-$ver-linux-x64"
 
 Get-ChildItem $dist -File | ForEach-Object {

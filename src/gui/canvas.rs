@@ -1,5 +1,6 @@
 //! Visual editor canvas: selection, move with smart guides, resize/rotate handles, marquee, zoom/pan.
 
+use crate::i18n::t as tr;
 use crate::theme::{Theme, Widget};
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Ui, Vec2};
 
@@ -348,17 +349,17 @@ impl Canvas {
         let at = pointer.map(to_c).unwrap_or(pos2(cw / 2.0, chh / 2.0));
         resp.context_menu(|ui| {
             if !sel.is_empty() {
-                if ui.button("⬆ Trazer para frente").clicked() { out.action = Some(Action::Front); ui.close_menu(); }
-                if ui.button("↑ Avançar").clicked() { out.action = Some(Action::Forward); ui.close_menu(); }
-                if ui.button("↓ Recuar").clicked() { out.action = Some(Action::Backward); ui.close_menu(); }
-                if ui.button("⬇ Enviar para trás").clicked() { out.action = Some(Action::Back); ui.close_menu(); }
+                if ui.button(tr("⬆ Bring to front")).clicked() { out.action = Some(Action::Front); ui.close_menu(); }
+                if ui.button(tr("↑ Bring forward")).clicked() { out.action = Some(Action::Forward); ui.close_menu(); }
+                if ui.button(tr("↓ Send backward")).clicked() { out.action = Some(Action::Backward); ui.close_menu(); }
+                if ui.button(tr("⬇ Send to back")).clicked() { out.action = Some(Action::Back); ui.close_menu(); }
                 ui.separator();
-                if ui.button("🗐 Duplicar  (Ctrl+D)").clicked() { out.action = Some(Action::Duplicate); ui.close_menu(); }
-                if ui.button("📋 Copiar  (Ctrl+C)").clicked() { out.action = Some(Action::Copy); ui.close_menu(); }
-                if ui.button("🔒 Travar/destravar").clicked() { out.action = Some(Action::Lock); ui.close_menu(); }
-                if ui.button("🗑 Excluir  (Del)").clicked() { out.action = Some(Action::Delete); ui.close_menu(); }
+                if ui.button(tr("🗐 Duplicate  (Ctrl+D)")).clicked() { out.action = Some(Action::Duplicate); ui.close_menu(); }
+                if ui.button(tr("📋 Copy  (Ctrl+C)")).clicked() { out.action = Some(Action::Copy); ui.close_menu(); }
+                if ui.button(tr("🔒 Lock/unlock")).clicked() { out.action = Some(Action::Lock); ui.close_menu(); }
+                if ui.button(tr("🗑 Delete  (Del)")).clicked() { out.action = Some(Action::Delete); ui.close_menu(); }
             }
-            if ui.button("📥 Colar aqui  (Ctrl+V)").clicked() { out.action = Some(Action::Paste(at)); ui.close_menu(); }
+            if ui.button(tr("📥 Paste here  (Ctrl+V)")).clicked() { out.action = Some(Action::Paste(at)); ui.close_menu(); }
         });
 
         // files dropped on the canvas

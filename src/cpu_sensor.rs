@@ -33,7 +33,7 @@ mod imp {
 
     /// Register the logon task (highest privileges) and start LHM now. Shows one UAC prompt.
     pub fn enable() -> Result<(), String> {
-        let exe = bundled_lhm().ok_or("LibreHardwareMonitor não encontrado na pasta 'sensores' do ttlcd")?;
+        let exe = bundled_lhm().ok_or(crate::i18n::t("LibreHardwareMonitor not found in ttlcd's 'sensores' folder"))?;
         let exe = exe.to_string_lossy();
         let params = format!("/c schtasks /Create /F /TN \"{TASK}\" /SC ONLOGON /RL HIGHEST /TR \"\\\"{exe}\\\"\" && schtasks /Run /TN \"{TASK}\"");
         let r = unsafe {
@@ -46,7 +46,7 @@ mod imp {
                 0, // SW_HIDE
             )
         };
-        if r as isize > 32 { Ok(()) } else { Err("pedido de administrador cancelado ou negado".into()) }
+        if r as isize > 32 { Ok(()) } else { Err(crate::i18n::t("administrator request cancelled or denied").into()) }
     }
 }
 
@@ -59,7 +59,7 @@ mod imp {
         false
     }
     pub fn enable() -> Result<(), String> {
-        Err("não é necessário fora do Windows".into())
+        Err("not needed outside Windows".into())
     }
 }
 

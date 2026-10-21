@@ -44,27 +44,27 @@ impl Nvidia {
             let name = d.name().unwrap_or_else(|_| "GPU".into());
             let g = format!("GPU {}", if i == 0 { name.clone() } else { format!("{i} {name}") });
             if let Ok(t) = d.temperature(TemperatureSensor::Gpu) {
-                s.put(format!("{p}.temp"), format!("{name} temperatura"), &g, t as f64, "°C");
+                s.put(format!("{p}.temp"), format!("{name} temperature"), &g, t as f64, "°C");
             }
             if let Ok(u) = d.utilization_rates() {
-                s.put(format!("{p}.usage"), format!("{name} uso"), &g, u.gpu as f64, "%");
-                s.put(format!("{p}.mem_busy"), format!("{name} controlador memória"), &g, u.memory as f64, "%");
+                s.put(format!("{p}.usage"), format!("{name} usage"), &g, u.gpu as f64, "%");
+                s.put(format!("{p}.mem_busy"), format!("{name} memory controller"), &g, u.memory as f64, "%");
             }
             if let Ok(m) = d.memory_info() {
-                s.put(format!("{p}.mem_usage"), format!("{name} VRAM uso"), &g, 100.0 * m.used as f64 / m.total.max(1) as f64, "%");
-                s.put(format!("{p}.mem_used"), format!("{name} VRAM usada"), &g, m.used as f64 / 1073741824.0, "GB");
+                s.put(format!("{p}.mem_usage"), format!("{name} VRAM usage"), &g, 100.0 * m.used as f64 / m.total.max(1) as f64, "%");
+                s.put(format!("{p}.mem_used"), format!("{name} VRAM used"), &g, m.used as f64 / 1073741824.0, "GB");
             }
             if let Ok(w) = d.power_usage() {
-                s.put(format!("{p}.power"), format!("{name} potência"), &g, w as f64 / 1000.0, "W");
+                s.put(format!("{p}.power"), format!("{name} power"), &g, w as f64 / 1000.0, "W");
             }
             if let Ok(f) = d.fan_speed(0) {
-                s.put(format!("{p}.fan"), format!("{name} ventoinha"), &g, f as f64, "%");
+                s.put(format!("{p}.fan"), format!("{name} fan"), &g, f as f64, "%");
             }
             if let Ok(c) = d.clock_info(Clock::Graphics) {
                 s.put(format!("{p}.clock"), format!("{name} clock"), &g, c as f64, "MHz");
             }
             if let Ok(c) = d.clock_info(Clock::Memory) {
-                s.put(format!("{p}.mem_clock"), format!("{name} clock memória"), &g, c as f64, "MHz");
+                s.put(format!("{p}.mem_clock"), format!("{name} memory clock"), &g, c as f64, "MHz");
             }
         }
         n > 0

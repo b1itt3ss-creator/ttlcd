@@ -105,26 +105,26 @@ fn collector(hub: Arc<SensorHub>) {
         sys.refresh_cpu_all();
         let cpus = sys.cpus();
         if !cpus.is_empty() {
-            s.put("cpu.usage", "CPU uso", "CPU", sys.global_cpu_usage() as f64, "%");
+            s.put("cpu.usage", "CPU usage", "CPU", sys.global_cpu_usage() as f64, "%");
             let f = cpus.iter().map(|c| c.frequency() as f64).sum::<f64>() / cpus.len() as f64;
             if f > 0.0 {
-                s.put("cpu.freq", "CPU frequência", "CPU", f / 1000.0, "GHz");
+                s.put("cpu.freq", "CPU frequency", "CPU", f / 1000.0, "GHz");
             }
             for (i, c) in cpus.iter().enumerate() {
-                s.put(format!("cpu.core{i}.usage"), format!("Núcleo {i} uso"), "CPU", c.cpu_usage() as f64, "%");
+                s.put(format!("cpu.core{i}.usage"), format!("Core {i} usage"), "CPU", c.cpu_usage() as f64, "%");
             }
         }
         // memory
         sys.refresh_memory();
         let (tot, used) = (sys.total_memory() as f64, sys.used_memory() as f64);
         if tot > 0.0 {
-            s.put("mem.usage", "RAM uso", "Memória", 100.0 * used / tot, "%");
-            s.put("mem.used", "RAM usada", "Memória", used / 1073741824.0, "GB");
-            s.put("mem.total", "RAM total", "Memória", tot / 1073741824.0, "GB");
-            s.put("mem.free", "RAM livre", "Memória", (tot - used) / 1073741824.0, "GB");
+            s.put("mem.usage", "RAM usage", "Memory", 100.0 * used / tot, "%");
+            s.put("mem.used", "RAM used", "Memory", used / 1073741824.0, "GB");
+            s.put("mem.total", "RAM total", "Memory", tot / 1073741824.0, "GB");
+            s.put("mem.free", "RAM free", "Memory", (tot - used) / 1073741824.0, "GB");
         }
         if sys.total_swap() > 0 {
-            s.put("swap.usage", "Swap uso", "Memória", 100.0 * sys.used_swap() as f64 / sys.total_swap() as f64, "%");
+            s.put("swap.usage", "Swap usage", "Memory", 100.0 * sys.used_swap() as f64 / sys.total_swap() as f64, "%");
         }
         // network (sum of interfaces)
         nets.refresh();
@@ -133,10 +133,10 @@ fn collector(hub: Arc<SensorHub>) {
             rx += n.received();
             tx += n.transmitted();
         }
-        s.put("net.down", "Rede download", "Rede", rx as f64 / dt / 1048576.0, "MB/s");
-        s.put("net.up", "Rede upload", "Rede", tx as f64 / dt / 1048576.0, "MB/s");
-        s.put("net.down_kb", "Rede download", "Rede", rx as f64 / dt / 1024.0, "KB/s");
-        s.put("net.up_kb", "Rede upload", "Rede", tx as f64 / dt / 1024.0, "KB/s");
+        s.put("net.down", "Network download", "Network", rx as f64 / dt / 1048576.0, "MB/s");
+        s.put("net.up", "Network upload", "Network", tx as f64 / dt / 1048576.0, "MB/s");
+        s.put("net.down_kb", "Network download", "Network", rx as f64 / dt / 1024.0, "KB/s");
+        s.put("net.up_kb", "Network upload", "Network", tx as f64 / dt / 1024.0, "KB/s");
         // disks: list every 60 s, free space every 5 s
         if tick % 60 == 0 {
             disks.refresh_list();
@@ -151,10 +151,10 @@ fn collector(hub: Arc<SensorHub>) {
             let mp = d.mount_point().to_string_lossy().to_string();
             let id = sanitize(&mp);
             let id = if id.is_empty() { "root".into() } else { id };
-            s.put(format!("disk.{id}.usage"), format!("Disco {mp} uso"), "Discos", 100.0 * (total - d.available_space() as f64) / total, "%");
-            s.put(format!("disk.{id}.free"), format!("Disco {mp} livre"), "Discos", d.available_space() as f64 / 1073741824.0, "GB");
+            s.put(format!("disk.{id}.usage"), format!("Disk {mp} usage"), "Disks", 100.0 * (total - d.available_space() as f64) / total, "%");
+            s.put(format!("disk.{id}.free"), format!("Disk {mp} free"), "Disks", d.available_space() as f64 / 1073741824.0, "GB");
         }
-        s.put("sys.uptime", "Uptime", "Sistema", System::uptime() as f64 / 3600.0, "h");
+        s.put("sys.uptime", "Uptime", "System", System::uptime() as f64 / 3600.0, "h");
 
         // temperatures from sysinfo (Linux: hwmon; Windows: WMI thermal zones, needs admin)
         // Windows reads these through WMI (slow): refresh every 5 s there
@@ -164,7 +164,7 @@ fn collector(hub: Arc<SensorHub>) {
         for c in comps.iter() {
             let t = c.temperature();
             if t.is_finite() && t > 0.0 {
-                s.put(format!("temp.{}", sanitize(c.label())), c.label().to_string(), "Temperaturas", t as f64, "°C");
+                s.put(format!("temp.{}", sanitize(c.label())), c.label().to_string(), "Temperatures", t as f64, "°C");
             }
         }
         #[cfg(target_os = "linux")]
@@ -229,7 +229,7 @@ fn derive_aliases(s: &mut Snapshot) {
             .find_map(|p| s.get(p).map(|r| r.value))
             .or_else(|| label_prefs.iter().find_map(|f| temps.iter().find(|r| f(&r.label.to_lowercase())).map(|r| r.value)));
         if let Some(v) = found {
-            s.put("cpu.temp", "CPU temperatura", "CPU", v, "°C");
+            s.put("cpu.temp", "CPU temperature", "CPU", v, "°C");
         }
     }
 }

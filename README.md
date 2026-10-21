@@ -1,106 +1,114 @@
-# ttlcd: substituto leve do Thermaltake "TT LCD Screen" (Linux e Windows)
+# ttlcd: a lightweight replacement for Thermaltake "TT LCD Screen" (Linux and Windows)
 
-Editor e transmissor para o LCD do water cooler Thermaltake (USB `264a:2348`, 720×720), escrito em Rust.
-É um binário único: ~7 MB no Windows e ~11 MB no Linux, sem instalador e sem runtime.
-O protocolo USB foi obtido por engenharia reversa do app oficial e está documentado em [docs/PROTOCOL.md](docs/PROTOCOL.md).
+**English** · [Português](README.pt-BR.md)
 
-|                          | TT LCD Screen (oficial) | ttlcd |
-|--------------------------|-------------------------|-------|
-| Instalação               | ~480 MB (Electron, ffmpeg, OpenCV…) | programa de ~7–11 MB (+ ffmpeg e LibreHardwareMonitor no pacote) |
-| RAM (transmitindo)       | centenas de MB          | ~47 MB em serviço, ~110 MB com o editor aberto |
-| Linux                    | não                     | sim |
-| Vídeo no painel          | sim                     | sim, 60 fps estáveis, qualidade adaptativa |
+ttlcd is an editor and streamer for the Thermaltake AIO water-cooler LCD (USB `264a:2348`, 720×720), written in Rust.
+The program itself is a single file: ~7 MB on Windows and ~11 MB on Linux, with no runtime to install.
+The USB protocol was reverse-engineered from the official app and is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
-## O que faz
+|                       | TT LCD Screen (official) | ttlcd |
+|-----------------------|--------------------------|-------|
+| Install size          | ~480 MB (Electron, ffmpeg, OpenCV…) | ~7–11 MB program (+ ffmpeg and LibreHardwareMonitor in the package) |
+| RAM while streaming   | hundreds of MB           | ~50 MB in the background, ~110 MB with the editor open |
+| Linux                 | no                       | yes |
+| Video on the panel    | yes                      | yes, steady 60 fps with adaptive quality |
 
-- **Modo editor completo**, com o que você vê sendo exatamente o que vai para o LCD (mesmo renderizador):
-  - widgets: texto com variáveis (`{cpu.temp:u}`), sensor, relógio/data (vários idiomas), medidor circular, barra, gráfico histórico, imagem, GIF/vídeo, retângulo, círculo e linha;
-  - mover, redimensionar e girar com o mouse; seleção múltipla e por caixa; guias inteligentes de alinhamento; grade com encaixe; zoom e pan;
-  - camadas (ordem, mostrar/ocultar, travar, renomear com duplo clique), alinhar e distribuir;
-  - copiar, colar, duplicar e desfazer/refazer (200 passos); salvamento automático;
-  - estilo de texto: qualquer fonte do sistema ou embutida (Montserrat, Rajdhani), cor com transparência, negrito, alinhamento, espaçamento, sombra com desfoque e contorno;
-  - medidores e barras com faixa, ângulos, espessura e gradiente de cor pelo valor.
-- **Mídia ("upload")**: imagens, GIFs e vídeos (mp4, mkv, webm, mov…) como fundo ou como widget. Arraste os arquivos para a janela; eles são copiados para dentro do tema.
-- **Temas**: vários temas, troca com um clique, duplicar, renomear, exportar/importar (pasta com `theme.json` e mídias). Vem com 3 temas prontos.
-- **Painel**: brilho, rotação 0/90/180/270, desligar/ligar a tela, transmissão liga/desliga, reconexão automática e acordar a tela (`power resume`) como o app oficial.
-- **Sensores**: CPU (uso total e por núcleo, frequência), RAM, swap, rede, discos e GPU NVIDIA (temperatura, uso, VRAM, potência, ventoinha, clocks).
-  - Linux: tudo do hwmon (temperaturas, ventoinhas, bomba, potência, tensões, GPU AMD).
-  - Windows: temperaturas e ventoinhas via LibreHardwareMonitor (incluído) ou HWiNFO.
-- **Serviço**: `ttlcd --headless` transmite sem janela; pode iniciar com o sistema; ao fechar o editor, pode continuar em segundo plano.
-- **Instância única**: abrir o editor com o serviço rodando faz o serviço ceder o painel. `ttlcd ctl suspend|resume|reload|quit` controla a instância em execução.
+## Features
+
+- **Full visual editor**. What you see is exactly what goes to the LCD, because both use the same renderer.
+  - Widgets: text with sensor variables (`{cpu.temp:u}`), sensor, clock/date (several languages), circular gauge, bar, history graph, image, GIF/video, rectangle, circle and line.
+  - Mouse editing: move, resize and rotate; multi-select and box select; smart alignment guides; grid with snapping; zoom and pan.
+  - Layers: reorder, show/hide, lock, rename with a double click. Align and distribute multiple items.
+  - Copy, paste and duplicate. Undo/redo (200 steps). Autosave.
+  - Text style: any system font or the built-in Montserrat/Rajdhani, color with transparency, bold, alignment, spacing, shadow with blur, outline.
+  - Gauges and bars: value range, angles, thickness, and a color gradient driven by the value.
+- **Media ("upload")**: images, GIFs and videos (mp4, mkv, webm, mov…) as the background or as widgets. Drop files on the window and they are copied into the theme.
+- **Themes**: many themes, switched with one click. Duplicate, rename, export/import (a folder with `theme.json` plus its media). Three built-in themes are included.
+- **Languages**: the interface is in English (default) or Portuguese. Change it in Settings → Language.
+- **Panel controls**: brightness, rotation 0/90/180/270, screen on/off, streaming on/off, automatic reconnection, and waking the screen (`power resume`) the way the official app does.
+- **Sensors**: CPU (total and per-core usage, frequency), RAM, swap, network, disks, and NVIDIA GPUs (temperature, usage, VRAM, power, fan, clocks).
+  - Linux: everything from hwmon (temperatures, fans, pump, power, voltages, AMD GPUs).
+  - Windows: temperatures and fans via the bundled LibreHardwareMonitor, or via HWiNFO.
+- **Background mode**: `ttlcd --headless` streams without a window. It can start with the system, and closing the editor can keep streaming in the background.
+- **Single instance**: opening the editor while the background mode is running makes the background mode hand the panel over. `ttlcd ctl suspend|resume|reload|quit` controls the running instance.
 
 ## Download
 
-Baixe em **[Releases](https://github.com/BI1t/ttlcd/releases/latest)**. Os pacotes já trazem tudo o que é preciso, sem nenhum download extra:
+Get the packages from **[Releases](https://github.com/BI1t/ttlcd/releases/latest)**. They include everything needed; nothing else is downloaded later.
 
-| Pacote | Conteúdo |
+| Package | Contents |
 |---|---|
-| `ttlcd-…-windows-x64.zip` | `ttlcd.exe`, `ffmpeg.exe` (vídeos) e `sensores/` (LibreHardwareMonitor, para a temperatura da CPU) |
-| `ttlcd-…-linux-x64.tar.gz` | `ttlcd`, `ffmpeg` e o instalador (atalho no menu, regra udev, serviço) |
+| `ttlcd-…-windows-x64.zip` | `ttlcd.exe`, `ffmpeg.exe` (videos), `sensores/` (LibreHardwareMonitor, for the CPU temperature) |
+| `ttlcd-…-linux-x64.tar.gz` | `ttlcd`, `ffmpeg` and the installer (menu entry, udev rule, service) |
 
 ## Windows
 
-1. Extraia o zip numa pasta (por exemplo `C:\Programas\ttlcd`) e abra o `ttlcd.exe`.
-2. Feche o TT LCD Screen oficial antes: só um programa pode usar o painel por vez.
-3. **Temperatura da CPU**: o Windows só expõe esse dado a um driver de hardware. Na primeira execução, o ttlcd oferece **"Ativar temperatura da CPU"**:
-   - o Windows pede permissão de administrador **uma única vez**;
-   - o LibreHardwareMonitor incluído passa a iniciar com o Windows, minimizado, acessível só pelo próprio PC;
-   - na primeira vez ele pede para instalar o driver PawnIO (aceite).
+1. Extract the zip to a folder (for example `C:\Programs\ttlcd`) and open `ttlcd.exe`.
+2. Close the official TT LCD Screen first. Only one program can use the panel at a time.
+3. **CPU temperature**: Windows only exposes it to a hardware driver. On first run, ttlcd offers **"Enable CPU temperature"**:
+   - Windows asks for administrator permission **only once**.
+   - The bundled LibreHardwareMonitor then starts with Windows, minimized and reachable only from this PC.
+   - The first time, it asks to install the PawnIO driver; accept it.
 
-   Depois disso, CPU, placa-mãe, ventoinhas e bomba aparecem sozinhos. O ttlcd também lê do HWiNFO (*Shared Memory Support*), se você preferir usá-lo.
-4. **Iniciar com o Windows**: em Configurações, marque "iniciar com o sistema" (roda `ttlcd.exe --headless`).
+   After that, CPU, motherboard, fan and pump readings show up on their own. ttlcd can also read from HWiNFO (*Shared Memory Support*) if you prefer it.
+4. **Start with Windows**: in Settings, check "start with the system". This runs `ttlcd.exe --headless`.
 
-Os dados ficam em `%APPDATA%\ttlcd`.
+Data is stored in `%APPDATA%\ttlcd`.
 
 ## Linux
 
 ```bash
 tar -xzf ttlcd-*-linux-x64.tar.gz && cd ttlcd-*-linux-x64
-sh install.sh                          # ttlcd + ffmpeg, atalho no menu, regra udev (pede sudo uma vez)
-sh install.sh --service --sleep-hook   # opcional: serviço de usuário + apagar o painel na suspensão
+sh install.sh                          # ttlcd + ffmpeg, menu entry, udev rule (asks for sudo once)
+sh install.sh --service --sleep-hook   # optional: user service + turn the panel off on suspend
 ```
 
-- Depende só da glibc ≥ 2.28. X11/Wayland, OpenGL e NVML são carregados na hora, se existirem.
-- As temperaturas vêm direto do kernel (hwmon), sem programa extra.
-- Sem a regra udev, o LCD só abre como root.
-- Para rodar sem instalar: `chmod +x ttlcd && ./ttlcd`.
-## Linha de comando
+- The only requirement is glibc ≥ 2.28. X11/Wayland, OpenGL and NVML are loaded at runtime when present.
+- Temperatures come straight from the kernel (hwmon); no extra program is needed.
+- Without the udev rule, the LCD can only be opened as root.
+- To run without installing: `chmod +x ttlcd && ./ttlcd`.
+
+## Command line
 
 ```
 ttlcd                         editor
-ttlcd --headless [--theme ID] só transmite (serviço)
+ttlcd --headless [--theme ID] stream only (service)
 ttlcd list | info | themes | sensors
-ttlcd render ID saida.png     renderiza um tema (teste)
+ttlcd render ID out.png       render a theme (test)
 ttlcd ctl suspend|resume|reload|quit
+ttlcd --lang en|pt            interface language
 ```
 
-## Variáveis em textos
+## Text variables
 
-`{cpu.temp}` dá o valor, `{cpu.temp:1}` dá uma casa decimal, `{gpu.usage:u}` inclui a unidade.
-Para data e hora: `{time:%H:%M}` e `{date:%d/%m}`. Os IDs dos sensores aparecem no seletor (passe o mouse) e em `ttlcd sensors`.
+- `{cpu.temp}` shows the value, `{cpu.temp:1}` shows one decimal, and `{gpu.usage:u}` adds the unit.
+- `{time:%H:%M}` and `{date:%d/%m}` show the time and date.
+- Sensor IDs appear in the sensor picker (hover over an entry) and in the output of `ttlcd sensors`.
 
-## Compilar
+## Building
 
 ```bash
-cargo build --release                 # Linux ou Windows (MSVC)
-cargo test                            # testes byte a byte contra o tráfego real do app oficial
+cargo build --release                 # Linux or Windows (MSVC)
+cargo test                            # byte-exact tests against real traffic from the official app
 ```
 
-Com a toolchain GNU no Windows sem Visual Studio, use o WinLibs no PATH (só pelo `dlltool` e por algumas bibliotecas de importação; o `build.rs` cuida disso).
-O binário Linux também pode ser gerado a partir do Windows: `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28`.
+- With the GNU toolchain on Windows and no Visual Studio, put WinLibs on PATH. It is only needed for `dlltool` and a few import libraries; `build.rs` handles the rest.
+- The Linux binary can also be built from Windows: `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28`.
+- Release packages: `packaging/make-release.ps1`.
 
-## Estrutura
+## Layout
 
 ```
-src/protocol.rs   frames de controle (0x5A, byte-stuffing, checksum) e blocos JPEG (0x5C)
-src/hid/          HID sem dependências C: hidraw (Linux) e SetupAPI/HID.dll (Windows)
-src/device.rs     thread do painel: handshake, acordar, tempo real, keep-alive, reconexão
-src/render/       renderizador (tiny-skia + ab_glyph), mídia (imagem, GIF, vídeo via ffmpeg)
-src/engine.rs     ritmo de quadros por prazo, JPEG com qualidade adaptativa, prévia
-src/sensors/      sysinfo, hwmon, NVML, LibreHardwareMonitor
-src/gui/          editor (egui): canvas, propriedades, camadas, temas
+src/protocol.rs   control frames (0x5A, byte stuffing, checksum) and JPEG blocks (0x5C)
+src/hid/          HID without C dependencies: hidraw (Linux), SetupAPI/HID.dll (Windows)
+src/device.rs     panel thread: handshake, wake-up, real-time mode, keep-alive, reconnection
+src/render/       renderer (tiny-skia + ab_glyph), media (image, GIF, video via ffmpeg)
+src/engine.rs     deadline-paced frames, adaptive JPEG quality, preview
+src/sensors/      sysinfo, hwmon, NVML, LibreHardwareMonitor, HWiNFO
+src/gui/          editor (egui): canvas, properties, layers, themes
+src/i18n.rs       English / Portuguese
 ```
 
-## Créditos
+## Credits
 
-Desenvolvido por [BI1t](https://github.com/BI1t), com engenharia reversa e código feitos em conjunto com o Claude (Anthropic).
+Developed by [BI1t](https://github.com/BI1t), with the reverse engineering and code done together with Claude (Anthropic).

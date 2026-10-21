@@ -128,7 +128,7 @@ impl Video {
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) if self.last.is_none() => {
-                self.error = Some("ffmpeg não conseguiu abrir o vídeo".into());
+                self.error = Some("ffmpeg could not open the video".into());
             }
             Err(_) => {}
         }
@@ -179,7 +179,7 @@ impl Gif {
             }
         }
         if frames.is_empty() {
-            return Err("GIF vazio".into());
+            return Err("empty GIF".into());
         }
         Ok(Gif::Cached { frames, total })
     }
@@ -259,10 +259,10 @@ impl MediaCache {
         if !self.items.contains_key(&key) {
             let ps = path.to_string_lossy().to_string();
             let src = if !path.is_file() {
-                Source::Failed(format!("arquivo não encontrado: {ps}"))
+                Source::Failed(format!("file not found: {ps}"))
             } else if crate::theme::is_video(&ps) {
                 match &self.ffmpeg {
-                    None => Source::Failed("ffmpeg não encontrado (necessário para vídeo)".into()),
+                    None => Source::Failed("ffmpeg not found (needed for video)".into()),
                     Some(ff) => match Video::open(ff, path, key.1, key.2, fit, self.fps.max(1)) {
                         Ok(v) => Source::Video(v),
                         Err(e) => Source::Failed(e),

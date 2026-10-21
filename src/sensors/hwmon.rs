@@ -54,18 +54,18 @@ pub fn read(s: &mut Snapshot) {
             let p = if s.get("gpu.temp").is_none() { "gpu" } else { "gpu_amd" };
             for (l, k) in [("edge", "temp"), ("junction", "hotspot"), ("mem", "mem_temp")] {
                 if let Some(r) = s.get(&format!("hwmon.{chip_id}.{l}")).map(|r| r.value) {
-                    s.put(format!("{p}.{k}"), format!("AMD GPU {l}"), "GPU AMD", r, "°C");
+                    s.put(format!("{p}.{k}"), format!("AMD GPU {l}"), "AMD GPU", r, "°C");
                 }
             }
             if let Some(v) = num(&dev.join("gpu_busy_percent")) {
-                s.put(format!("{p}.usage"), "AMD GPU uso", "GPU AMD", v, "%");
+                s.put(format!("{p}.usage"), "AMD GPU usage", "AMD GPU", v, "%");
             }
             if let (Some(u), Some(t)) = (num(&dev.join("mem_info_vram_used")), num(&dev.join("mem_info_vram_total"))) {
-                s.put(format!("{p}.mem_usage"), "AMD VRAM uso", "GPU AMD", 100.0 * u / t.max(1.0), "%");
-                s.put(format!("{p}.mem_used"), "AMD VRAM usada", "GPU AMD", u / 1073741824.0, "GB");
+                s.put(format!("{p}.mem_usage"), "AMD VRAM usage", "AMD GPU", 100.0 * u / t.max(1.0), "%");
+                s.put(format!("{p}.mem_used"), "AMD VRAM used", "AMD GPU", u / 1073741824.0, "GB");
             }
             if let Some(w) = num(&d.join("power1_average")).or_else(|| num(&d.join("power1_input"))) {
-                s.put(format!("{p}.power"), "AMD GPU potência", "GPU AMD", w / 1e6, "W");
+                s.put(format!("{p}.power"), "AMD GPU power", "AMD GPU", w / 1e6, "W");
             }
         }
     }

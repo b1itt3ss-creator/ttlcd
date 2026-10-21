@@ -24,7 +24,7 @@ mod imp {
         r == 0
     }
     pub fn set(on: bool) -> Result<(), String> {
-        let h = open(true).ok_or("não foi possível abrir o registro")?;
+        let h = open(true).ok_or(crate::i18n::t("could not open the registry"))?;
         let r = unsafe {
             if on {
                 let v = w(&format!("\"{}\" --headless", super::exe()));
@@ -34,7 +34,7 @@ mod imp {
             }
         };
         unsafe { RegCloseKey(h) };
-        if r == 0 || (!on && r == 2) { Ok(()) } else { Err(format!("erro do registro {r}")) }
+        if r == 0 || (!on && r == 2) { Ok(()) } else { Err(format!("registry error {r}")) }
     }
 }
 

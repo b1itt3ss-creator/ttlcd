@@ -17,6 +17,7 @@ mod engine;
 mod ipc;
 mod gui;
 mod hid;
+mod i18n;
 mod presets;
 mod protocol;
 mod render;
@@ -27,7 +28,22 @@ mod theme;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
-const HELP: &str = "ttlcd — substituto leve do TT LCD Screen (Thermaltake)
+const HELP_EN: &str = "ttlcd — lightweight replacement for Thermaltake TT LCD Screen
+
+Usage:
+  ttlcd                      open the editor (GUI)
+  ttlcd --headless [--theme ID]   only stream the theme to the LCD (service / startup)
+  ttlcd list                 list connected panels
+  ttlcd info                 handshake and panel properties
+  ttlcd themes               list installed themes
+  ttlcd sensors              show detected sensors
+  ttlcd render ID out.png    render a theme to PNG (test)
+  ttlcd ctl suspend|resume|reload|quit   control the running instance
+
+Options: --debug  --pid 0x2348  --lang en|pt
+Signals (Linux): SIGUSR1 turns the panel off, SIGUSR2 back on; SIGTERM/SIGINT quit.";
+
+const HELP_PT: &str = "ttlcd — substituto leve do TT LCD Screen (Thermaltake)
 
 Uso:
   ttlcd                      abre o editor (GUI)
@@ -39,7 +55,7 @@ Uso:
   ttlcd render ID saida.png  renderiza um tema em PNG (teste)
   ttlcd ctl suspend|resume|reload|quit   controla a instância em execução
 
-Opções: --debug  --pid 0x2348
+Opções: --debug  --pid 0x2348  --lang en|pt
 Sinais (Linux): SIGUSR1 apaga o painel, SIGUSR2 reacende; SIGTERM/SIGINT encerram.";
 
 pub fn device_config(s: &store::Settings, debug: bool) -> device::DeviceConfig {
@@ -161,11 +177,15 @@ fn main() {
     if let Some(p) = arg_value(&args, "--pid") {
         settings.pid = p;
     }
+    if let Some(l) = arg_value(&args, "--lang") {
+        settings.language = l;
+    }
+    i18n::set_lang(&settings.language);
     store::ensure_presets();
-    let cmd = args.iter().find(|a| !a.starts_with("--") && Some(*a) != arg_value(&args, "--theme").as_ref() && Some(*a) != arg_value(&args, "--pid").as_ref()).cloned();
+    let cmd = args.iter().find(|a| !a.starts_with("--") && Some(*a) != arg_value(&args, "--theme").as_ref() && Some(*a) != arg_value(&args, "--pid").as_ref() && Some(*a) != arg_value(&args, "--lang").as_ref()).cloned();
 
     match cmd.as_deref() {
-        Some("help") => say!("{HELP}"),
+        Some("help") => say!("{}", if i18n::is_pt() { HELP_PT } else { HELP_EN }),
         Some("list") => {
             for d in hid::enumerate(device::VENDOR) {
                 say!("{:04x}:{:04x}  sn={}  usage_page={:#06x}  {}  {}", d.vendor_id, d.product_id, d.serial, d.usage_page, d.product, d.path);
@@ -204,7 +224,7 @@ fn main() {
         Some("render") => {
             let id = args.get(1).cloned().unwrap_or_default();
             let out = args.get(2).cloned().unwrap_or("out.png".into());
-            let Some((t, dir)) = store::load_theme(&id) else { say_err!("tema não encontrado: {id}"); std::process::exit(1) };
+            let Some((t, dir)) = store::load_theme(&id) else { say_err!("theme not found: {id}"); std::process::exit(1) };
             let hub = sensors::SensorHub::start(sensor_config(&settings));
             std::thread::sleep(std::time::Duration::from_millis(2300));
             let mut r = render::Renderer::new(ffmpeg_of(&settings));
@@ -231,7 +251,7 @@ fn main() {
             match ipc::send(&c) {
                 Some(r) => say!("{r}"),
                 None => {
-                    say_err!("nenhuma instância do ttlcd em execução");
+                    say_err!("no ttlcd instance is running");
                     std::process::exit(1);
                 }
             }
@@ -247,12 +267,12 @@ fn main() {
                 }
             }
             if ipc::send("ping").is_some() {
-                say_err!("ttlcd já está em execução (use 'ttlcd ctl quit' para encerrar)");
+                say_err!("ttlcd is already running (use 'ttlcd ctl quit' to stop it)");
                 return;
             }
             let ipc_rx = ipc::listen(Arc::new(AtomicBool::new(false)));
             let id = arg_value(&args, "--theme").unwrap_or(settings.active_theme.clone());
-            let (t, dir) = store::load_theme(&id).or_else(|| store::list_themes().first().and_then(|e| store::load_theme(&e.id))).expect("nenhum tema");
+            let (t, dir) = store::load_theme(&id).or_else(|| store::list_themes().first().and_then(|e| store::load_theme(&e.id))).expect("no theme");
             let hub = sensors::SensorHub::start(sensor_config(&settings));
             ensure_cpu_sensor(hub.clone());
             let dev = device::DeviceHandle::spawn(device_config(&settings, debug));
