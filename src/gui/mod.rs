@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 pub type IpcRx = Receiver<(ipc::Msg, Sender<String>)>;
 
+/// egui context for waking the UI from the tray thread.
+static UI_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+static TRAY_EVENTS: Mutex<Vec<crate::tray::TrayEvent>> = Mutex::new(Vec::new());
+
 pub fn run(settings: Settings, debug: bool) {
     // single instance: focus an existing editor, or take the panel over from a background instance
     match ipc::send("show").as_deref() {
@@ -45,12 +49,25 @@ pub fn run(settings: Settings, debug: bool) {
     let (e2, d2) = (engine.clone(), dev.clone());
     let rx = Arc::new(Mutex::new(rx));
     let rx2 = rx.clone();
+    // tray icon: events are queued and the UI is woken up to handle them
+    let tray_ok = crate::tray::start(|e| {
+        if e == crate::tray::TrayEvent::Open {
+            crate::tray::show_main_window();
+        }
+        TRAY_EVENTS.lock().unwrap().push(e);
+        if let Some(c) = UI_CTX.get() {
+            c.request_repaint();
+        }
+    });
     let r = eframe::run_native(
         "ttlcd",
         opts,
         Box::new(move |cc| {
+            let _ = UI_CTX.set(cc.egui_ctx.clone());
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(App::new(settings, hub, d2, e2, theme, dir, id, rx2, keep2)))
+            let mut app = App::new(settings, hub, d2, e2, theme, dir, id, rx2, keep2);
+            app.tray_ok = tray_ok;
+            Ok(Box::new(app))
         }),
     );
     if let Err(e) = r {
@@ -58,6 +75,8 @@ pub fn run(settings: Settings, debug: bool) {
     }
     gui_flag.store(false, Ordering::Relaxed);
     drop(rx);
+    // the background process (if any) shows its own tray icon
+    crate::tray::remove();
     // The native window is only destroyed when this process ends (eframe keeps it alive after
     // run_native returns), so never keep working here: an un-pumped window is reported by
     // Windows as "not responding". Hand the panel over to a lightweight headless process instead.
@@ -164,6 +183,8 @@ struct App {
     keep: Arc<std::sync::atomic::AtomicBool>,
     autostart: bool,
     suspended: bool,
+    tray_ok: bool,
+    hidden: bool,
 }
 
 impl App {
@@ -206,6 +227,53 @@ impl App {
             keep,
             autostart: autostart::enabled(),
             suspended: false,
+            tray_ok: false,
+            hidden: false,
+        }
+    }
+
+    fn set_suspended(&mut self, off: bool) {
+        self.suspended = off;
+        crate::tray::SCREEN_OFF.store(off, Ordering::Relaxed);
+        self.dev.send(if off { Cmd::Suspend } else { Cmd::Resume });
+    }
+
+    /// Tray events + minimize-to-tray.
+    fn tray(&mut self, ctx: &egui::Context) {
+        let events: Vec<_> = std::mem::take(&mut *TRAY_EVENTS.lock().unwrap());
+        for e in events {
+            match e {
+                crate::tray::TrayEvent::Open => {
+                    self.hidden = false;
+                    if !cfg!(windows) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::tray::TrayEvent::ToggleScreen => {
+                    let off = !self.suspended;
+                    self.set_suspended(off);
+                }
+                crate::tray::TrayEvent::Quit => {
+                    self.keep.store(false, Ordering::Relaxed);
+                    if !cfg!(windows) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        if !minimized {
+            self.hidden = false;
+        } else if self.tray_ok && self.s.minimize_to_tray && !self.hidden {
+            self.hidden = true;
+            if cfg!(windows) {
+                crate::tray::hide_main_window();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
     }
 
@@ -474,8 +542,8 @@ impl App {
                     self.keep.store(false, Ordering::Relaxed);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                ipc::Msg::Suspend => { self.dev.send(Cmd::Suspend); self.suspended = true; }
-                ipc::Msg::Resume => { self.dev.send(Cmd::Resume); self.suspended = false; }
+                ipc::Msg::Suspend => self.set_suspended(true),
+                ipc::Msg::Resume => self.set_suspended(false),
                 ipc::Msg::Reload => {
                     let id = self.theme_id.clone();
                     self.refresh_themes();
@@ -547,8 +615,8 @@ impl App {
                         self.s.output_enabled = out;
                     }
                     if ui.button(if self.suspended { t("💡 Turn screen on") } else { t("🌙 Turn screen off") }).clicked() {
-                        self.suspended = !self.suspended;
-                        self.dev.send(if self.suspended { Cmd::Suspend } else { Cmd::Resume });
+                        let off = !self.suspended;
+                        self.set_suspended(off);
                         ui.close_menu();
                     }
                 });
@@ -856,7 +924,7 @@ impl App {
                     self.keep.store(k, Ordering::Relaxed);
                 }
                 ui.end_row();
-                ui.label(t("Startup"));
+                ui.label(t("Minimize"));
                 let mut a = self.autostart;
                 if ui.checkbox(&mut a, t("start with the system (no window)")).changed() {
                     match autostart::set(a) {
@@ -1023,6 +1091,7 @@ fn open_path(p: &std::path::Path) -> std::io::Result<()> {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_ipc(ctx);
+        self.tray(ctx);
         self.first_run_prompt();
         let before = self.theme.clone();
 

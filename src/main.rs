@@ -24,6 +24,7 @@ mod render;
 mod sensors;
 mod store;
 mod theme;
+mod tray;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -123,14 +124,38 @@ fn install_signals() {
 
 /// Runs engine + device until a quit signal. Used by --headless and after the GUI closes
 /// (when "keep running on close" is enabled).
+fn open_editor() {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut c = std::process::Command::new(exe);
+        c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0000_0008); // DETACHED_PROCESS
+        }
+        let _ = c.spawn(); // the editor takes the panel over through the IPC channel
+    }
+}
+
 pub fn run_background(engine: Arc<engine::Engine>, dev: device::DeviceHandle, ipc_rx: Option<gui::IpcRx>) {
     install_signals();
     engine.preview_enabled.store(false, Ordering::Relaxed);
+    // tray icon: click opens the editor; menu toggles the screen or quits
+    let tray_ok = tray::start(|e| match e {
+        tray::TrayEvent::Open => open_editor(),
+        tray::TrayEvent::ToggleScreen => SIGNAL.store(if tray::SCREEN_OFF.load(Ordering::Relaxed) { 3 } else { 2 }, Ordering::SeqCst),
+        tray::TrayEvent::Quit => SIGNAL.store(1, Ordering::SeqCst),
+    });
+    say_err!("[ttlcd] tray icon: {}", if tray_ok { "ok" } else { "unavailable" });
+    let set_screen = |off: bool| {
+        tray::SCREEN_OFF.store(off, Ordering::Relaxed);
+        dev.send(if off { device::Cmd::Suspend } else { device::Cmd::Resume });
+    };
     'outer: while RUNNING.load(Ordering::Relaxed) {
         match SIGNAL.swap(0, Ordering::SeqCst) {
             1 => break,
-            2 => dev.send(device::Cmd::Suspend),
-            3 => dev.send(device::Cmd::Resume),
+            2 => set_screen(true),
+            3 => set_screen(false),
             _ => {}
         }
         if let Some(rx) = &ipc_rx {
@@ -138,8 +163,8 @@ pub fn run_background(engine: Arc<engine::Engine>, dev: device::DeviceHandle, ip
                 let _ = reply.send("ok".into());
                 match m {
                     ipc::Msg::Quit => break 'outer,
-                    ipc::Msg::Suspend => dev.send(device::Cmd::Suspend),
-                    ipc::Msg::Resume => dev.send(device::Cmd::Resume),
+                    ipc::Msg::Suspend => set_screen(true),
+                    ipc::Msg::Resume => set_screen(false),
                     ipc::Msg::Reload => {
                         let s = store::Settings::load();
                         if let Some((t, d)) = store::load_theme(&s.active_theme) {
@@ -155,6 +180,7 @@ pub fn run_background(engine: Arc<engine::Engine>, dev: device::DeviceHandle, ip
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    tray::remove();
     engine.stop();
     dev.shutdown();
 }

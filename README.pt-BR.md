@@ -30,6 +30,7 @@ O protocolo USB foi obtido por engenharia reversa do app oficial e está documen
   - Linux: tudo do hwmon (temperaturas, ventoinhas, bomba, potência, tensões, GPU AMD).
   - Windows: temperaturas e ventoinhas via LibreHardwareMonitor (incluído) ou HWiNFO.
 - **Serviço**: `ttlcd --headless` transmite sem janela; pode iniciar com o sistema; ao fechar o editor, pode continuar em segundo plano.
+- **Ícone na bandeja** (como Steam/Discord): minimizar o editor manda ele para a bandeja. Clique no ícone para voltar; botão direito tem "Abrir editor", "Desligar/ligar tela" e "Sair". O ícone também aparece no modo segundo plano.
 - **Instância única**: abrir o editor com o serviço rodando faz o serviço ceder o painel. `ttlcd ctl suspend|resume|reload|quit` controla a instância em execução.
 
 ## Download

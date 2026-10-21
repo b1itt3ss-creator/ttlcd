@@ -26,6 +26,8 @@ pub struct Settings {
     pub cpu_sensor_asked: bool,
     /// UI language: "en" (default) or "pt"
     pub language: String,
+    /// minimizing the editor hides it to the tray icon
+    pub minimize_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             snap_grid: 10.0,
             cpu_sensor_asked: false,
             language: "en".into(),
+            minimize_to_tray: true,
         }
     }
 }

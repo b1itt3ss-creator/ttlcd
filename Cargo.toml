@@ -1,6 +1,6 @@
 [package]
 name = "ttlcd"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Lightweight cross-platform replacement for Thermaltake TT LCD Screen (AIO LCD, USB 264a:2348)"
 license = "MIT"
@@ -36,6 +36,8 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # load libwayland at runtime (no build-time dev packages) + client-side decorations without C deps
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+# tray icon over D-Bus (StatusNotifierItem), pure Rust
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -50,6 +52,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Console",
   "Win32_System_Memory",
   "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_LibraryLoader",
+  "Win32_Graphics_Gdi",
 ] }
 
 [profile.release]

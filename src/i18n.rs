@@ -132,6 +132,12 @@ static PT: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("💡 Turn screen on", "💡 Ligar tela"),
         ("🌙 Turn screen off", "🌙 Desligar tela"),
         ("Shortcuts and tips", "Atalhos e dicas"),
+        // ---- tray
+        ("Open editor", "Abrir editor"),
+        ("Turn screen on", "Ligar tela"),
+        ("Turn screen off", "Desligar tela"),
+        ("Minimize", "Minimizar"),
+        ("minimize to the tray icon (next to the clock)", "minimizar para o ícone da bandeja (perto do relógio)"),
         ("Language", "Idioma"),
         ("Rotation", "Rotação"),
         ("⏺ screen off", "⏺ tela desligada"),
