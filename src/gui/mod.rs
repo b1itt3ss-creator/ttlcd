@@ -41,7 +41,7 @@ pub fn run(settings: Settings, debug: bool) {
     engine.output_enabled.store(settings.output_enabled, Ordering::Relaxed);
 
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("TT LCD — ttlcd").with_inner_size([1360.0, 860.0]).with_min_inner_size([980.0, 640.0]).with_icon(Arc::new(icon())),
+        viewport: egui::ViewportBuilder::default().with_app_id("ttlcd").with_title("TT LCD — ttlcd").with_inner_size([1360.0, 860.0]).with_min_inner_size([980.0, 640.0]).with_icon(Arc::new(icon())),
         ..Default::default()
     };
     let keep = Arc::new(std::sync::atomic::AtomicBool::new(settings.keep_running_on_close));
@@ -83,7 +83,8 @@ pub fn run(settings: Settings, debug: bool) {
     engine.stop();
     if keep.load(Ordering::Relaxed) {
         dev.release(Duration::from_millis(300));
-        let spawned = std::env::current_exe().and_then(|exe| {
+        crate::no_fd_leaks();
+        let spawned = crate::self_exe().and_then(|exe| {
             let mut c = std::process::Command::new(exe);
             c.args(["--headless", "--after-gui"]);
             #[cfg(windows)]
@@ -185,6 +186,12 @@ struct App {
     suspended: bool,
     tray_ok: bool,
     hidden: bool,
+    usb: crate::usb_access::Access,
+    usb_checked: Instant,
+    usb_prompted: bool,
+    show_usb: bool,
+    usb_result: Arc<Mutex<Option<Result<(), String>>>>,
+    usb_busy: bool,
 }
 
 impl App {
@@ -229,6 +236,12 @@ impl App {
             suspended: false,
             tray_ok: false,
             hidden: false,
+            usb: crate::usb_access::Access::Ok,
+            usb_checked: Instant::now() - Duration::from_secs(10),
+            usb_prompted: false,
+            show_usb: false,
+            usb_result: Arc::new(Mutex::new(None)),
+            usb_busy: false,
         }
     }
 
@@ -842,6 +855,12 @@ impl App {
                         self.show_cpu_help = true;
                     }
                 }
+                if let crate::usb_access::Access::Denied(_) = &self.usb {
+                    ui.separator();
+                    if ui.add(egui::Button::new(RichText::new(t("⚠ No USB permission for the LCD: fix")).small().color(Color32::from_rgb(255, 120, 90))).frame(false)).clicked() {
+                        self.show_usb = true;
+                    }
+                }
                 if self.theme != self.saved {
                     ui.separator();
                     ui.label(RichText::new(t("⏺ unsaved")).small().color(Color32::from_rgb(255, 200, 60)));
@@ -942,6 +961,67 @@ impl App {
             ui.label(RichText::new(t("Close the original TT LCD Screen: only one program can use the panel.")).small().weak());
         });
         self.show_settings = open;
+    }
+
+    /// Linux: detect a panel the user cannot open (missing udev rule) every few seconds.
+    fn check_usb(&mut self) {
+        if !cfg!(target_os = "linux") || self.usb_checked.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        self.usb_checked = Instant::now();
+        self.usb = crate::usb_access::status();
+        if matches!(self.usb, crate::usb_access::Access::Denied(_)) && !self.usb_prompted {
+            self.usb_prompted = true;
+            self.show_usb = true;
+        }
+        if let Some(r) = self.usb_result.lock().unwrap().take() {
+            self.usb_busy = false;
+            match r {
+                Ok(()) => {
+                    self.usb = crate::usb_access::status();
+                    self.toast = Some((t("USB access granted").into(), Instant::now()));
+                    if self.usb == crate::usb_access::Access::Ok {
+                        self.show_usb = false;
+                    }
+                }
+                Err(e) => self.toast = Some((tf("Not granted: {}", &[&e]), Instant::now())),
+            }
+        }
+    }
+
+    fn usb_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_usb;
+        egui::Window::new(t("USB permission for the LCD")).open(&mut open).resizable(false).default_width(560.0).show(ctx, |ui| {
+            let node = match &self.usb {
+                crate::usb_access::Access::Denied(n) => n.clone(),
+                crate::usb_access::Access::Ok => {
+                    ui.colored_label(Color32::from_rgb(80, 220, 120), t("✔ The LCD is accessible."));
+                    return;
+                }
+                crate::usb_access::Access::NoPanel => {
+                    ui.label(t("No Thermaltake LCD is connected."));
+                    return;
+                }
+            };
+            ui.label(tf("The LCD was found ({}), but your user is not allowed to open it. Linux needs a udev rule for that, installed once with administrator permission.", &[&node]));
+            ui.add_space(6.0);
+            let label = if self.usb_busy { t("Waiting for the password…") } else { t("🔓 Grant USB access (asks for your password)") };
+            if ui.add_enabled(!self.usb_busy, egui::Button::new(RichText::new(label).strong())).clicked() {
+                self.usb_busy = true;
+                let res = self.usb_result.clone();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let r = crate::usb_access::grant();
+                    *res.lock().unwrap() = Some(r);
+                    ctx2.request_repaint();
+                });
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new(t("Or run these commands in a terminal:")).weak());
+            let mut cmds = crate::usb_access::manual_commands();
+            ui.add(egui::TextEdit::multiline(&mut cmds).code_editor().desired_rows(7).desired_width(f32::INFINITY));
+        });
+        self.show_usb = open;
     }
 
     fn cpu_help_window(&mut self, ctx: &egui::Context) {
@@ -1092,6 +1172,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_ipc(ctx);
         self.tray(ctx);
+        self.check_usb();
         self.first_run_prompt();
         let before = self.theme.clone();
 
@@ -1126,6 +1207,7 @@ impl eframe::App for App {
         self.settings_window(ctx);
         self.help_window(ctx);
         self.cpu_help_window(ctx);
+        self.usb_window(ctx);
         self.modals(ctx);
         if let Some(t) = self.pending_toast.take() {
             self.toast(t);

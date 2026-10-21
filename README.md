@@ -44,6 +44,7 @@ Get the packages from **[Releases](https://github.com/BI1t/ttlcd/releases/latest
 | Package | Contents |
 |---|---|
 | `ttlcd-…-windows-x64.zip` | `ttlcd.exe`, `ffmpeg.exe` (videos), `sensores/` (LibreHardwareMonitor, for the CPU temperature) |
+| `ttlcd-…-x86_64.AppImage` | **Linux, single file**: `ttlcd` + `ffmpeg`. Just make it executable and run it |
 | `ttlcd-…-linux-x64.tar.gz` | `ttlcd`, `ffmpeg` and the installer (menu entry, udev rule, service) |
 
 ## Windows
@@ -61,6 +62,17 @@ Get the packages from **[Releases](https://github.com/BI1t/ttlcd/releases/latest
 Data is stored in `%APPDATA%\ttlcd`.
 
 ## Linux
+
+**AppImage (easiest):** download `ttlcd-…-x86_64.AppImage`, then:
+
+```bash
+chmod +x ttlcd-*-x86_64.AppImage
+./ttlcd-*-x86_64.AppImage
+```
+
+On first run, if your user cannot open the LCD yet, ttlcd shows **"Grant USB access"**. It installs the udev rule after asking for your password once (polkit). Tools like Gear Lever or AppImageLauncher can add it to your app menu.
+
+**Installer (tar.gz):**
 
 ```bash
 tar -xzf ttlcd-*-linux-x64.tar.gz && cd ttlcd-*-linux-x64
@@ -99,7 +111,7 @@ cargo test                            # byte-exact tests against real traffic fr
 
 - With the GNU toolchain on Windows and no Visual Studio, put WinLibs on PATH. It is only needed for `dlltool` and a few import libraries; `build.rs` handles the rest.
 - The Linux binary can also be built from Windows: `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28`.
-- Release packages: `packaging/make-release.ps1`.
+- Release packages: `packaging/make-release.ps1` (Windows + Linux tar.gz) and `packaging/linux/make-appimage.sh` (AppImage).
 
 ## Layout
 

@@ -44,6 +44,7 @@ Baixe em **[Releases](https://github.com/BI1t/ttlcd/releases/latest)**. Os pacot
 | Pacote | Conteúdo |
 |---|---|
 | `ttlcd-…-windows-x64.zip` | `ttlcd.exe`, `ffmpeg.exe` (vídeos) e `sensores/` (LibreHardwareMonitor, para a temperatura da CPU) |
+| `ttlcd-…-x86_64.AppImage` | **Linux, arquivo único**: `ttlcd` + `ffmpeg`. É só dar permissão de execução e abrir |
 | `ttlcd-…-linux-x64.tar.gz` | `ttlcd`, `ffmpeg` e o instalador (atalho no menu, regra udev, serviço) |
 
 ## Windows
@@ -61,6 +62,17 @@ Baixe em **[Releases](https://github.com/BI1t/ttlcd/releases/latest)**. Os pacot
 Os dados ficam em `%APPDATA%\ttlcd`.
 
 ## Linux
+
+**AppImage (mais fácil):** baixe o `ttlcd-…-x86_64.AppImage` e rode:
+
+```bash
+chmod +x ttlcd-*-x86_64.AppImage
+./ttlcd-*-x86_64.AppImage
+```
+
+Na primeira execução, se o seu usuário ainda não puder abrir o LCD, o ttlcd mostra **"Liberar acesso ao USB"**. Ele instala a regra udev pedindo sua senha uma vez (polkit). Programas como o Gear Lever ou o AppImageLauncher podem adicioná-lo ao menu de aplicativos.
+
+**Instalador (tar.gz):**
 
 ```bash
 tar -xzf ttlcd-*-linux-x64.tar.gz && cd ttlcd-*-linux-x64

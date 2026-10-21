@@ -1,7 +1,7 @@
 //! Start with the system (per user): Windows HKCU\...\Run, Linux XDG autostart.
 
 fn exe() -> String {
-    std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "ttlcd".into())
+    crate::self_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "ttlcd".into())
 }
 
 #[cfg(windows)]

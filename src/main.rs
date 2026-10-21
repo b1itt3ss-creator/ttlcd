@@ -25,6 +25,7 @@ mod sensors;
 mod store;
 mod theme;
 mod tray;
+mod usb_access;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -91,6 +92,34 @@ pub fn ensure_cpu_sensor(hub: Arc<sensors::SensorHub>) {
     });
 }
 
+/// Path used to start ttlcd again (background mode, editor, autostart). Inside an AppImage
+/// the running binary lives in a temporary mount that disappears when it exits, so the
+/// .AppImage file itself ($APPIMAGE) must be used instead.
+pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
+    if let Some(a) = std::env::var_os("APPIMAGE").filter(|a| std::path::Path::new(a).is_file()) {
+        return Ok(a.into());
+    }
+    std::env::current_exe()
+}
+
+/// Before starting another ttlcd process: mark every open descriptor close-on-exec so the
+/// child inherits nothing (GPU handles, the HID device, and inside an AppImage the runtime's
+/// handle to its mount, which would otherwise keep the old mount alive forever).
+pub fn no_fd_leaks() {
+    #[cfg(target_os = "linux")]
+    if let Ok(rd) = std::fs::read_dir("/proc/self/fd") {
+        let fds: Vec<i32> = rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(|&fd| fd > 2).collect();
+        for fd in fds {
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+    }
+}
+
 static SIGNAL: AtomicU8 = AtomicU8::new(0); // 1 = quit, 2 = suspend, 3 = resume
 static RUNNING: AtomicBool = AtomicBool::new(true);
 
@@ -125,7 +154,8 @@ fn install_signals() {
 /// Runs engine + device until a quit signal. Used by --headless and after the GUI closes
 /// (when "keep running on close" is enabled).
 fn open_editor() {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = self_exe() {
+        no_fd_leaks();
         let mut c = std::process::Command::new(exe);
         c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)]
@@ -297,6 +327,9 @@ fn main() {
                 return;
             }
             let ipc_rx = ipc::listen(Arc::new(AtomicBool::new(false)));
+            if let usb_access::Access::Denied(n) = usb_access::status() {
+                say_err!("[ttlcd] no permission to open {n}: install the udev rule (open the editor once, or run install.sh)");
+            }
             let id = arg_value(&args, "--theme").unwrap_or(settings.active_theme.clone());
             let (t, dir) = store::load_theme(&id).or_else(|| store::list_themes().first().and_then(|e| store::load_theme(&e.id))).expect("no theme");
             let hub = sensors::SensorHub::start(sensor_config(&settings));
