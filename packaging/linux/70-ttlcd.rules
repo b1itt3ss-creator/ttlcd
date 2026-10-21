@@ -1,2 +1,4 @@
 # Thermaltake LCD panels (vendor 264a): access for the logged-in user without root.
+# The file name must sort before 73-seat-late.rules, otherwise systemd-logind never
+# applies the "uaccess" tag and only root can open the device.
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="264a", MODE="0660", TAG+="uaccess"

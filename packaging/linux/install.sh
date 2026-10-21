@@ -2,7 +2,7 @@
 # ttlcd installer (per user). Usage:  ./install.sh [--service] [--sleep-hook]
 #   binary  -> ~/.local/bin/ttlcd
 #   menu    -> ~/.local/share/applications/ttlcd.desktop (+ icon)
-#   udev    -> /etc/udev/rules.d/99-ttlcd.rules  (asks for sudo)
+#   udev    -> /etc/udev/rules.d/70-ttlcd.rules  (asks for sudo)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN="$HERE/ttlcd"
@@ -21,11 +21,27 @@ install -m 644 "$HERE/ttlcd.desktop" "$HOME/.local/share/applications/ttlcd.desk
 install -m 644 "$HERE/ttlcd.png" "$HOME/.local/share/icons/hicolor/64x64/apps/ttlcd.png"
 echo "✓ ttlcd installed in ~/.local/bin (make sure it is on your PATH)"
 
-if [ ! -f /etc/udev/rules.d/99-ttlcd.rules ]; then
+# udev rule: must be named 70-* so logind's "uaccess" grants the logged-in user access
+# (older versions installed 99-ttlcd.rules, which runs too late and left the LCD root-only)
+if [ ! -f /etc/udev/rules.d/70-ttlcd.rules ] || [ -f /etc/udev/rules.d/99-ttlcd.rules ]; then
   echo "→ installing udev rule (LCD access without root)"
-  sudo install -m 644 "$HERE/99-ttlcd.rules" /etc/udev/rules.d/99-ttlcd.rules
-  sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+  sudo install -m 644 "$HERE/70-ttlcd.rules" /etc/udev/rules.d/70-ttlcd.rules
+  sudo rm -f /etc/udev/rules.d/99-ttlcd.rules
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --action=change --subsystem-match=hidraw
+  sudo udevadm settle
 fi
+# check access to the panel right away
+for dev in /sys/class/hidraw/hidraw*; do
+  if grep -qi "HID_ID=0003:0000264A" "$dev/device/uevent" 2>/dev/null; then
+    node="/dev/$(basename "$dev")"
+    if [ -r "$node" ] && [ -w "$node" ]; then
+      echo "✓ LCD found at $node and accessible without root"
+    else
+      echo "! LCD found at $node but not accessible yet: log out and back in (or replug the cooler's USB)"
+    fi
+  fi
+done
 
 for a in "$@"; do
   case "$a" in
