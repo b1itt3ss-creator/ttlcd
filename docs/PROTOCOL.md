@@ -2,8 +2,8 @@
 
 **English** · [Português](PROTOCOL.pt-BR.md)
 
-Reverse-engineered from **TT LCD Screen 1.3.9** (Windows) with a `water-cooling-single-panel`
-(USB `264a:2348`, 720×720, firmware V1.0.6, SDK V1.2.7, hardware V2.0).
+Reverse-engineered from **TT LCD Screen 1.3.9** (Windows) with a **Thermaltake TH360 V3 Ultra** (the app calls it `water-cooling-single-panel`;
+USB `264a:2348`, 720×720, firmware V1.0.6, SDK V1.2.7, hardware V2.0). This is the only device it was tested on.
 
 ## Evidence sources
 

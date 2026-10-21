@@ -2,6 +2,10 @@
 
 **English** · [Português](README.pt-BR.md)
 
+> [!IMPORTANT]
+> **Only tested with the Thermaltake TH360 V3 Ultra** (LCD on the pump, USB `264a:2348`, 720×720, firmware V1.0.6).
+> Other Thermaltake coolers and panels supported by TT LCD Screen may use the same protocol, but they have **not been tested**. Use them at your own risk, and feel free to report results in the Issues.
+
 ttlcd is an editor and streamer for the Thermaltake AIO water-cooler LCD (USB `264a:2348`, 720×720), written in Rust.
 The program itself is a single file: ~7 MB on Windows and ~11 MB on Linux, with no runtime to install.
 The USB protocol was reverse-engineered from the official app and is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).

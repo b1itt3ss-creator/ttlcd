@@ -2,6 +2,10 @@
 
 **Português** · [English](README.md)
 
+> [!IMPORTANT]
+> **Testado apenas com o Thermaltake TH360 V3 Ultra** (LCD na bomba, USB `264a:2348`, 720×720, firmware V1.0.6).
+> Outros water coolers e painéis da Thermaltake suportados pelo TT LCD Screen podem usar o mesmo protocolo, mas **não foram testados**. Use por sua conta e risco; relatos de resultado são bem-vindos nas Issues.
+
 Editor e transmissor para o LCD do water cooler Thermaltake (USB `264a:2348`, 720×720), escrito em Rust.
 É um binário único: ~7 MB no Windows e ~11 MB no Linux, sem instalador e sem runtime.
 O protocolo USB foi obtido por engenharia reversa do app oficial e está documentado em [docs/PROTOCOL.pt-BR.md](docs/PROTOCOL.pt-BR.md).

@@ -3,7 +3,7 @@
 [English](PROTOCOL.md) · **Português**
 
 Engenharia reversa do **TT LCD Screen 1.3.9** (Windows) com um painel
-`water-cooling-single-panel` (USB `264a:2348`, 720×720, firmware V1.0.6, SDK V1.2.7, hardware V2.0).
+**Thermaltake TH360 V3 Ultra** (o app chama de `water-cooling-single-panel`; USB `264a:2348`, 720×720, firmware V1.0.6, SDK V1.2.7, hardware V2.0). É o único aparelho em que foi testado.
 
 ## Fontes da evidência
 
