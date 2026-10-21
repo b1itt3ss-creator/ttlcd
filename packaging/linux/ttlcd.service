@@ -1,0 +1,14 @@
+# systemd user service: streams the active theme without a window.
+#   systemctl --user enable --now ttlcd
+[Unit]
+Description=Thermaltake LCD (ttlcd)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ttlcd --headless
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,260 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+//! ttlcd — lightweight replacement for Thermaltake "TT LCD Screen" (Linux + Windows).
+
+mod autostart;
+mod cpu_sensor;
+mod device;
+mod engine;
+mod ipc;
+mod gui;
+mod hid;
+mod presets;
+mod protocol;
+mod render;
+mod sensors;
+mod store;
+mod theme;
+
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
+
+const HELP: &str = "ttlcd — substituto leve do TT LCD Screen (Thermaltake)
+
+Uso:
+  ttlcd                      abre o editor (GUI)
+  ttlcd --headless [--theme ID]   só transmite o tema para o LCD (serviço / inicialização)
+  ttlcd list                 lista painéis conectados
+  ttlcd info                 handshake e propriedades do painel
+  ttlcd themes               lista temas instalados
+  ttlcd sensors              mostra os sensores detectados
+  ttlcd render ID saida.png  renderiza um tema em PNG (teste)
+  ttlcd ctl suspend|resume|reload|quit   controla a instância em execução
+
+Opções: --debug  --pid 0x2348
+Sinais (Linux): SIGUSR1 apaga o painel, SIGUSR2 reacende; SIGTERM/SIGINT encerram.";
+
+pub fn device_config(s: &store::Settings, debug: bool) -> device::DeviceConfig {
+    device::DeviceConfig {
+        pid: u16::from_str_radix(s.pid.trim_start_matches("0x"), 16).ok(),
+        serial: None,
+        brightness: s.brightness,
+        rotation: s.rotation,
+        debug,
+    }
+}
+
+pub fn ffmpeg_of(s: &store::Settings) -> Option<std::path::PathBuf> {
+    render::media::ffmpeg_path(Some(&s.ffmpeg))
+}
+
+pub fn sensor_config(s: &store::Settings) -> sensors::SensorConfig {
+    sensors::SensorConfig { interval_ms: s.sensor_interval_ms, lhm_url: (!s.lhm_url.trim().is_empty()).then(|| s.lhm_url.trim().to_string()) }
+}
+
+/// Windows: if the CPU temperature is missing but the LHM logon task exists (LHM was closed),
+/// start it again through the task (no UAC prompt).
+pub fn ensure_cpu_sensor(hub: Arc<sensors::SensorHub>) {
+    if !cfg!(windows) {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        if hub.snapshot().get("cpu.temp").is_none() && cpu_sensor::task_exists() {
+            cpu_sensor::start_via_task();
+        }
+    });
+}
+
+static SIGNAL: AtomicU8 = AtomicU8::new(0); // 1 = quit, 2 = suspend, 3 = resume
+static RUNNING: AtomicBool = AtomicBool::new(true);
+
+#[cfg(unix)]
+fn install_signals() {
+    extern "C" fn h(sig: libc::c_int) {
+        let v = match sig {
+            libc::SIGUSR1 => 2,
+            libc::SIGUSR2 => 3,
+            _ => 1,
+        };
+        SIGNAL.store(v, Ordering::SeqCst);
+    }
+    unsafe {
+        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2] {
+            libc::signal(s, h as *const () as libc::sighandler_t);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn install_signals() {
+    unsafe extern "system" fn h(_: u32) -> i32 {
+        SIGNAL.store(1, Ordering::SeqCst);
+        1
+    }
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(h), 1);
+    }
+}
+
+/// Runs engine + device until a quit signal. Used by --headless and after the GUI closes
+/// (when "keep running on close" is enabled).
+pub fn run_background(engine: Arc<engine::Engine>, dev: device::DeviceHandle, ipc_rx: Option<gui::IpcRx>) {
+    install_signals();
+    engine.preview_enabled.store(false, Ordering::Relaxed);
+    'outer: while RUNNING.load(Ordering::Relaxed) {
+        match SIGNAL.swap(0, Ordering::SeqCst) {
+            1 => break,
+            2 => dev.send(device::Cmd::Suspend),
+            3 => dev.send(device::Cmd::Resume),
+            _ => {}
+        }
+        if let Some(rx) = &ipc_rx {
+            while let Ok((m, reply)) = rx.try_recv() {
+                let _ = reply.send("ok".into());
+                match m {
+                    ipc::Msg::Quit => break 'outer,
+                    ipc::Msg::Suspend => dev.send(device::Cmd::Suspend),
+                    ipc::Msg::Resume => dev.send(device::Cmd::Resume),
+                    ipc::Msg::Reload => {
+                        let s = store::Settings::load();
+                        if let Some((t, d)) = store::load_theme(&s.active_theme) {
+                            engine.set_theme(t, d);
+                        }
+                        engine.quality.store(s.jpeg_quality as u32, Ordering::Relaxed);
+                        dev.send(device::Cmd::Brightness(s.brightness));
+                        dev.send(device::Cmd::Rotate(s.rotation));
+                    }
+                    ipc::Msg::Show => {}
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    engine.stop();
+    dev.shutdown();
+}
+
+fn arg_value(args: &[String], k: &str) -> Option<String> {
+    args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let debug = args.iter().any(|a| a == "--debug");
+    #[cfg(windows)]
+    if args.iter().any(|a| !a.starts_with("--") || a == "--debug" || a == "--help") {
+        // CLI use from a console: attach to it so println! works with the GUI subsystem build
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
+        }
+    }
+    let mut settings = store::Settings::load();
+    if let Some(p) = arg_value(&args, "--pid") {
+        settings.pid = p;
+    }
+    store::ensure_presets();
+    let cmd = args.iter().find(|a| !a.starts_with("--") && Some(*a) != arg_value(&args, "--theme").as_ref() && Some(*a) != arg_value(&args, "--pid").as_ref()).cloned();
+
+    match cmd.as_deref() {
+        Some("help") => println!("{HELP}"),
+        Some("list") => {
+            for d in hid::enumerate(device::VENDOR) {
+                println!("{:04x}:{:04x}  sn={}  usage_page={:#06x}  {}  {}", d.vendor_id, d.product_id, d.serial, d.usage_page, d.product, d.path);
+            }
+        }
+        Some("themes") => {
+            for t in store::list_themes() {
+                println!("{:<24} {}", t.id, t.name);
+            }
+        }
+        Some("sensors") => {
+            let hub = sensors::SensorHub::start(sensor_config(&settings));
+            std::thread::sleep(std::time::Duration::from_millis(2300));
+            let s = hub.snapshot();
+            for id in &s.order {
+                let r = &s.map[id];
+                println!("{:<36} {:>10.2} {:<5} {}", r.id, r.value, r.unit, r.label);
+            }
+        }
+        Some("info") => {
+            let d = device::DeviceHandle::spawn(device_config(&settings, debug));
+            for _ in 0..200 {
+                let st = d.status();
+                if st.state == device::State::Ready || st.state == device::State::Error {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let st = d.status();
+            println!("estado: {:?} {}", st.state, st.message);
+            if let Some(p) = &st.props {
+                println!("{}", serde_json::to_string_pretty(p).unwrap_or_default());
+            }
+            d.shutdown();
+        }
+        Some("render") => {
+            let id = args.get(1).cloned().unwrap_or_default();
+            let out = args.get(2).cloned().unwrap_or("out.png".into());
+            let Some((t, dir)) = store::load_theme(&id) else { eprintln!("tema não encontrado: {id}"); std::process::exit(1) };
+            let hub = sensors::SensorHub::start(sensor_config(&settings));
+            std::thread::sleep(std::time::Duration::from_millis(2300));
+            let mut r = render::Renderer::new(ffmpeg_of(&settings));
+            r.locale = settings.locale();
+            let t0 = std::time::Instant::now();
+            let mut pm = r.render(&t, &dir, &hub.snapshot(), &hub);
+            for _ in 0..9 {
+                pm = r.render(&t, &dir, &hub.snapshot(), &hub);
+            }
+            let rt = t0.elapsed().as_secs_f32() * 100.0;
+            let t1 = std::time::Instant::now();
+            let j = render::encode_jpeg(&pm, settings.jpeg_quality);
+            println!("render {:.1} ms/quadro, jpeg {:.1} ms ({} KB), erros: {:?}", rt, t1.elapsed().as_secs_f32() * 1000.0, j.len() / 1024, r.errors);
+            image::save_buffer(&out, pm.data(), pm.width(), pm.height(), image::ExtendedColorType::Rgba8).expect("png");
+            std::fs::write(std::path::Path::new(&out).with_extension("jpg"), j).ok();
+        }
+        Some("icon") => {
+            let ic = gui::icon();
+            let out = args.get(1).cloned().unwrap_or("ttlcd.png".into());
+            image::save_buffer(&out, &ic.rgba, ic.width, ic.height, image::ExtendedColorType::Rgba8).expect("png");
+        }
+        Some("ctl") => {
+            let c = args.iter().filter(|a| !a.starts_with("--")).nth(1).cloned().unwrap_or("ping".into());
+            match ipc::send(&c) {
+                Some(r) => println!("{r}"),
+                None => {
+                    eprintln!("nenhuma instância do ttlcd em execução");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ if args.iter().any(|a| a == "--headless") => {
+            if ipc::send("ping").is_some() {
+                eprintln!("ttlcd já está em execução (use 'ttlcd ctl quit' para encerrar)");
+                return;
+            }
+            let ipc_rx = ipc::listen(Arc::new(AtomicBool::new(false)));
+            let id = arg_value(&args, "--theme").unwrap_or(settings.active_theme.clone());
+            let (t, dir) = store::load_theme(&id).or_else(|| store::list_themes().first().and_then(|e| store::load_theme(&e.id))).expect("nenhum tema");
+            let hub = sensors::SensorHub::start(sensor_config(&settings));
+            ensure_cpu_sensor(hub.clone());
+            let dev = device::DeviceHandle::spawn(device_config(&settings, debug));
+            let eng = engine::Engine::start(t, dir, hub, Some(dev.clone()), settings.jpeg_quality, ffmpeg_of(&settings));
+            if debug {
+                let (e2, d2) = (eng.clone(), dev.clone());
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    let (s, d) = (*e2.stats.lock().unwrap(), d2.status());
+                    eprintln!("[ttlcd] {:?} render {:.1} fps ({:.1} ms + jpeg {:.1} ms, {:.0} KB q{}) | usb {:.1} fps {:.1} ms", d.state, s.fps, s.render_ms, s.encode_ms, s.jpeg_kb, s.quality, d.fps, d.send_ms);
+                });
+            }
+            if let Some(secs) = arg_value(&args, "--duration").and_then(|s| s.parse::<u64>().ok()) {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(secs));
+                    SIGNAL.store(1, Ordering::SeqCst);
+                });
+            }
+            run_background(eng, dev, ipc_rx);
+        }
+        _ => gui::run(settings, debug),
+    }
+}

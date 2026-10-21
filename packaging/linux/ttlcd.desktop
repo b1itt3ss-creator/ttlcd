@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TT LCD (ttlcd)
+GenericName=Editor do LCD do water cooler
+Comment=Substituto leve do Thermaltake TT LCD Screen
+Exec=ttlcd
+Icon=ttlcd
+Terminal=false
+Categories=Utility;System;Monitor;
+Keywords=thermaltake;lcd;aio;water;cooler;sensors;
+StartupWMClass=ttlcd

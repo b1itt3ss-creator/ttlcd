@@ -1,0 +1,1053 @@
+//! Editor GUI (egui/eframe, OpenGL).
+
+mod canvas;
+mod props;
+mod ui_util;
+
+use crate::device::{Cmd, DeviceHandle, State};
+use crate::engine::Engine;
+use crate::sensors::SensorHub;
+use crate::store::{self, Settings, ThemeEntry};
+use crate::theme::*;
+use crate::{autostart, ipc};
+use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, TextureHandle};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub type IpcRx = Receiver<(ipc::Msg, Sender<String>)>;
+
+pub fn run(settings: Settings, debug: bool) {
+    // single instance: focus an existing editor, or take the panel over from a background instance
+    match ipc::send("show").as_deref() {
+        Some("ok") => return,
+        Some(_) => ipc::take_over(),
+        None => {}
+    }
+    let gui_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let rx = ipc::listen(gui_flag.clone());
+    let hub = SensorHub::start(crate::sensor_config(&settings));
+    crate::ensure_cpu_sensor(hub.clone());
+    let dev = DeviceHandle::spawn(crate::device_config(&settings, debug));
+    let (theme, dir, id) = load_active(&settings);
+    let engine = Engine::start(theme.clone(), dir.clone(), hub.clone(), Some(dev.clone()), settings.jpeg_quality, crate::ffmpeg_of(&settings));
+    engine.output_enabled.store(settings.output_enabled, Ordering::Relaxed);
+
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("TT LCD — ttlcd").with_inner_size([1360.0, 860.0]).with_min_inner_size([980.0, 640.0]).with_icon(Arc::new(icon())),
+        ..Default::default()
+    };
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(settings.keep_running_on_close));
+    let keep2 = keep.clone();
+    let (e2, d2) = (engine.clone(), dev.clone());
+    let rx = Arc::new(Mutex::new(rx));
+    let rx2 = rx.clone();
+    let r = eframe::run_native(
+        "ttlcd",
+        opts,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(App::new(settings, hub, d2, e2, theme, dir, id, rx2, keep2)))
+        }),
+    );
+    if let Err(e) = r {
+        eprintln!("erro na interface: {e}");
+    }
+    gui_flag.store(false, Ordering::Relaxed);
+    if keep.load(Ordering::Relaxed) {
+        let rx = rx.lock().unwrap().take();
+        crate::run_background(engine, dev, rx);
+    } else {
+        engine.stop();
+        dev.shutdown();
+    }
+}
+
+fn load_active(s: &Settings) -> (Theme, PathBuf, String) {
+    if let Some((t, d)) = store::load_theme(&s.active_theme) {
+        return (t, d, s.active_theme.clone());
+    }
+    let list = store::list_themes();
+    if let Some(e) = list.first() {
+        if let Some((t, d)) = store::load_theme(&e.id) {
+            return (t, d, e.id.clone());
+        }
+    }
+    let t = crate::presets::dashboard();
+    let id = store::create_theme(&t).unwrap_or_default();
+    (t, store::themes_dir().join(&id), id)
+}
+
+pub fn icon() -> egui::IconData {
+    let n = 64;
+    let mut rgba = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
+            let d = (dx * dx + dy * dy).sqrt();
+            let i = (y * n + x) * 4;
+            let ang = dy.atan2(dx).to_degrees();
+            let ring = (20.0..29.0).contains(&d) && !(45.0..135.0).contains(&ang);
+            let dot = d < 9.0;
+            if ring || dot {
+                let t = x as f32 / n as f32;
+                rgba[i..i + 4].copy_from_slice(&[(41.0 + 120.0 * t) as u8, (211.0 - 100.0 * t) as u8, 255, 255]);
+            } else if d < 31.0 {
+                rgba[i..i + 4].copy_from_slice(&[12, 16, 28, 255]);
+            }
+        }
+    }
+    egui::IconData { rgba, width: n as u32, height: n as u32 }
+}
+
+enum Modal {
+    None,
+    Rename(String),
+    Delete,
+    NewTheme(String),
+}
+
+struct App {
+    s: Settings,
+    saved_settings: Settings,
+    hub: Arc<SensorHub>,
+    dev: DeviceHandle,
+    engine: Arc<Engine>,
+    themes: Vec<ThemeEntry>,
+    theme_id: String,
+    theme: Theme,
+    dir: PathBuf,
+    committed: Theme,
+    saved: Theme,
+    last_change: Instant,
+    undo: Vec<Theme>,
+    redo: Vec<Theme>,
+    sel: Vec<u64>,
+    clip: Vec<Widget>,
+    canvas: canvas::Canvas,
+    tex: Option<TextureHandle>,
+    tex_seq: u64,
+    fonts: Vec<ui_util::FontEntry>,
+    filter: String,
+    font_filter: String,
+    toast: Option<(String, Instant)>,
+    pending_toast: Option<String>,
+    show_settings: bool,
+    show_help: bool,
+    show_cpu_help: bool,
+    started: Instant,
+    modal: Modal,
+    rename_layer: Option<(u64, String)>,
+    ipc: Arc<Mutex<Option<IpcRx>>>,
+    keep: Arc<std::sync::atomic::AtomicBool>,
+    autostart: bool,
+    suspended: bool,
+}
+
+impl App {
+    #[allow(clippy::too_many_arguments)]
+    fn new(s: Settings, hub: Arc<SensorHub>, dev: DeviceHandle, engine: Arc<Engine>, theme: Theme, dir: PathBuf, id: String, ipc: Arc<Mutex<Option<IpcRx>>>, keep: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        let mut canvas = canvas::Canvas::default();
+        canvas.grid = false;
+        Self {
+            saved_settings: s.clone(),
+            s,
+            hub,
+            dev,
+            engine,
+            themes: store::list_themes(),
+            theme_id: id,
+            committed: theme.clone(),
+            saved: theme.clone(),
+            theme,
+            dir,
+            last_change: Instant::now(),
+            undo: vec![],
+            redo: vec![],
+            sel: vec![],
+            clip: vec![],
+            canvas,
+            tex: None,
+            tex_seq: 0,
+            fonts: ui_util::scan_fonts(),
+            filter: String::new(),
+            font_filter: String::new(),
+            toast: None,
+            pending_toast: None,
+            show_settings: false,
+            show_help: false,
+            show_cpu_help: false,
+            started: Instant::now(),
+            modal: Modal::None,
+            rename_layer: None,
+            ipc,
+            keep,
+            autostart: autostart::enabled(),
+            suspended: false,
+        }
+    }
+
+    fn toast(&mut self, m: impl Into<String>) {
+        self.toast = Some((m.into(), Instant::now()));
+    }
+
+    // ---------- theme state ----------
+    fn push_engine(&self) {
+        self.engine.set_theme(self.theme.clone(), self.dir.clone());
+    }
+
+    fn save_now(&mut self) {
+        if self.theme != self.saved {
+            match store::save_theme(&self.dir, &self.theme) {
+                Ok(()) => self.saved = self.theme.clone(),
+                Err(e) => self.toast(format!("Erro ao salvar: {e}")),
+            }
+        }
+        if self.s != self.saved_settings {
+            let _ = self.s.save();
+            self.saved_settings = self.s.clone();
+        }
+    }
+
+    fn switch_theme(&mut self, id: &str) {
+        self.save_now();
+        if let Some((t, d)) = store::load_theme(id) {
+            self.theme = t;
+            self.dir = d;
+            self.theme_id = id.to_string();
+            self.committed = self.theme.clone();
+            self.saved = self.theme.clone();
+            self.undo.clear();
+            self.redo.clear();
+            self.sel.clear();
+            self.s.active_theme = id.to_string();
+            self.push_engine();
+        }
+    }
+
+    fn refresh_themes(&mut self) {
+        self.themes = store::list_themes();
+    }
+
+    fn undo(&mut self) {
+        if let Some(t) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.theme, t));
+            self.committed = self.theme.clone();
+            self.sel.retain(|id| self.theme.get(*id).is_some());
+            self.push_engine();
+        }
+    }
+    fn redo(&mut self) {
+        if let Some(t) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.theme, t));
+            self.committed = self.theme.clone();
+            self.push_engine();
+        }
+    }
+
+    /// Group continuous edits (drags, sliders, typing) into single undo steps.
+    fn commit_if_idle(&mut self, ctx: &egui::Context) {
+        if self.theme == self.committed {
+            return;
+        }
+        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some());
+        if !busy || self.undo.is_empty() && self.committed != self.theme && self.last_change.elapsed() > Duration::from_secs(2) {
+            self.undo.push(std::mem::replace(&mut self.committed, self.theme.clone()));
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+
+    fn add_widget(&mut self, kind: &str) {
+        let (cx, cy) = (self.theme.width as f32 / 2.0, self.theme.height as f32 / 2.0);
+        let mut w = props::new_widget(kind, cx, cy);
+        if matches!(kind, "image" | "media") {
+            match props::pick_media(&self.dir, kind == "image", &mut self.pending_toast) {
+                Some(n) => {
+                    if let WidgetKind::Image { path, .. } | WidgetKind::Media { path, .. } = &mut w.kind {
+                        *path = n;
+                    }
+                }
+                None => return,
+            }
+        }
+        let id = self.theme.add(w);
+        self.sel = vec![id];
+    }
+
+    fn selected_indices(&self) -> Vec<usize> {
+        self.theme.widgets.iter().enumerate().filter(|(_, w)| self.sel.contains(&w.id)).map(|(i, _)| i).collect()
+    }
+
+    fn act(&mut self, a: canvas::Action) {
+        use canvas::Action::*;
+        match a {
+            Delete => {
+                let sel = self.sel.clone();
+                self.theme.widgets.retain(|w| !sel.contains(&w.id) || w.locked);
+                self.sel.clear();
+            }
+            Duplicate => {
+                let copies: Vec<Widget> = self.theme.widgets.iter().filter(|w| self.sel.contains(&w.id)).cloned().collect();
+                self.sel.clear();
+                for mut w in copies {
+                    w.x += 20.0;
+                    w.y += 20.0;
+                    w.name = format!("{} cópia", w.name);
+                    w.locked = false;
+                    let id = self.theme.add(w);
+                    self.sel.push(id);
+                }
+            }
+            Copy => {
+                self.clip = self.theme.widgets.iter().filter(|w| self.sel.contains(&w.id)).cloned().collect();
+                self.toast(format!("{} item(ns) copiado(s)", self.clip.len()));
+            }
+            Paste(at) => {
+                if self.clip.is_empty() {
+                    return;
+                }
+                let bb_x = self.clip.iter().map(|w| w.x).fold(f32::MAX, f32::min);
+                let bb_y = self.clip.iter().map(|w| w.y).fold(f32::MAX, f32::min);
+                self.sel.clear();
+                for mut w in self.clip.clone() {
+                    w.x = (at.x + w.x - bb_x).round();
+                    w.y = (at.y + w.y - bb_y).round();
+                    let id = self.theme.add(w);
+                    self.sel.push(id);
+                }
+            }
+            Lock => {
+                let all_locked = self.theme.widgets.iter().filter(|w| self.sel.contains(&w.id)).all(|w| w.locked);
+                for w in self.theme.widgets.iter_mut().filter(|w| self.sel.contains(&w.id)) {
+                    w.locked = !all_locked;
+                }
+            }
+            Front | Back | Forward | Backward => {
+                let idx = self.selected_indices();
+                let n = self.theme.widgets.len();
+                let mut ws = std::mem::take(&mut self.theme.widgets);
+                match a {
+                    Front | Back => {
+                        let (picked, rest): (Vec<_>, Vec<_>) = ws.into_iter().enumerate().partition(|(i, _)| idx.contains(i));
+                        let picked: Vec<Widget> = picked.into_iter().map(|x| x.1).collect();
+                        let rest: Vec<Widget> = rest.into_iter().map(|x| x.1).collect();
+                        ws = if matches!(a, Front) { [rest, picked].concat() } else { [picked, rest].concat() };
+                    }
+                    Forward => {
+                        for &i in idx.iter().rev() {
+                            if i + 1 < n && !idx.contains(&(i + 1)) { ws.swap(i, i + 1) }
+                        }
+                    }
+                    _ => {
+                        for &i in &idx {
+                            if i > 0 && !idx.contains(&(i - 1)) { ws.swap(i, i - 1) }
+                        }
+                    }
+                }
+                self.theme.widgets = ws;
+            }
+        }
+    }
+
+    fn keyboard(&mut self, ctx: &egui::Context) {
+        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+        let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
+        // these work even while typing
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::S))) {
+            self.save_now();
+            self.toast("Tema salvo");
+        }
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y))) {
+            self.redo();
+        } else if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::Z))) {
+            self.undo();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::C))) { self.act(canvas::Action::Copy) }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::X))) { self.act(canvas::Action::Copy); self.act(canvas::Action::Delete) }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::V))) {
+            let at = self.canvas.hover.filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= self.theme.width as f32 && p.y <= self.theme.height as f32).unwrap_or(egui::pos2(40.0, 40.0));
+            self.act(canvas::Action::Paste(at))
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::D))) { self.act(canvas::Action::Duplicate) }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::A))) { self.sel = self.theme.widgets.iter().filter(|w| w.visible && !w.locked).map(|w| w.id).collect() }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::G))) { self.canvas.grid = !self.canvas.grid }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) { self.act(canvas::Action::Delete) }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) { self.sel.clear() }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::Num0))) { self.canvas.zoom = 1.0; self.canvas.pan = egui::Vec2::ZERO }
+        // nudge
+        let step = if ctx.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+        let mut d = egui::Vec2::ZERO;
+        ctx.input(|i| {
+            if i.key_pressed(Key::ArrowLeft) { d.x -= step }
+            if i.key_pressed(Key::ArrowRight) { d.x += step }
+            if i.key_pressed(Key::ArrowUp) { d.y -= step }
+            if i.key_pressed(Key::ArrowDown) { d.y += step }
+        });
+        if d != egui::Vec2::ZERO {
+            for w in self.theme.widgets.iter_mut().filter(|w| self.sel.contains(&w.id) && !w.locked) {
+                w.x += d.x;
+                w.y += d.y;
+            }
+        }
+    }
+
+    fn handle_drops(&mut self, ctx: &egui::Context, at: Option<egui::Pos2>) {
+        let files: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if files.is_empty() {
+            return;
+        }
+        let at = at.unwrap_or(egui::pos2(self.theme.width as f32 / 2.0, self.theme.height as f32 / 2.0));
+        self.sel.clear();
+        for f in files {
+            let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if ext == "json" || f.is_dir() {
+                match store::import_theme(&f) {
+                    Ok(id) => { self.refresh_themes(); self.switch_theme(&id); self.toast("Tema importado"); }
+                    Err(e) => self.toast(format!("Falha ao importar tema: {e}")),
+                }
+                continue;
+            }
+            match store::import_media(&self.dir, &f) {
+                Ok(name) => {
+                    let anim = is_gif(&name) || is_video(&name);
+                    let mut w = props::new_widget(if anim { "media" } else { "image" }, at.x, at.y);
+                    if let WidgetKind::Image { path, .. } | WidgetKind::Media { path, .. } = &mut w.kind {
+                        *path = name;
+                    }
+                    let id = self.theme.add(w);
+                    self.sel.push(id);
+                }
+                Err(e) => self.toast(format!("Falha ao importar {}: {e}", f.display())),
+            }
+        }
+    }
+
+    /// First run on Windows: offer the CPU temperature setup once.
+    fn first_run_prompt(&mut self) {
+        if self.s.cpu_sensor_asked || !cfg!(windows) || self.started.elapsed() < Duration::from_secs(8) {
+            return;
+        }
+        let snap = self.hub.snapshot();
+        if !snap.order.is_empty() && snap.get("cpu.temp").is_none() && crate::cpu_sensor::bundled_lhm().is_some() {
+            self.show_cpu_help = true;
+        }
+        self.s.cpu_sensor_asked = true;
+    }
+
+    fn poll_ipc(&mut self, ctx: &egui::Context) {
+        let msgs: Vec<_> = self.ipc.lock().unwrap().as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (m, reply) in msgs {
+            match m {
+                ipc::Msg::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                ipc::Msg::Quit => {
+                    self.keep.store(false, Ordering::Relaxed);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                ipc::Msg::Suspend => { self.dev.send(Cmd::Suspend); self.suspended = true; }
+                ipc::Msg::Resume => { self.dev.send(Cmd::Resume); self.suspended = false; }
+                ipc::Msg::Reload => {
+                    let id = self.theme_id.clone();
+                    self.refresh_themes();
+                    self.switch_theme(&id);
+                }
+            }
+            let _ = reply.send("ok".into());
+        }
+    }
+
+    // ---------- panels ----------
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("Arquivo", |ui| {
+                    if ui.button("➕ Novo tema…").clicked() { self.modal = Modal::NewTheme("Meu tema".into()); ui.close_menu(); }
+                    if ui.button("📥 Importar tema…").clicked() {
+                        ui.close_menu();
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Tema", &["json"]).pick_file() {
+                            match store::import_theme(&p) {
+                                Ok(id) => { self.refresh_themes(); self.switch_theme(&id); self.toast("Tema importado"); }
+                                Err(e) => self.toast(format!("Falha: {e}")),
+                            }
+                        }
+                    }
+                    if ui.button("📤 Exportar tema…").clicked() {
+                        ui.close_menu();
+                        self.save_now();
+                        if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                            match store::export_theme(&self.theme_id, &d) {
+                                Ok(p) => self.toast(format!("Exportado para {}", p.display())),
+                                Err(e) => self.toast(format!("Falha: {e}")),
+                            }
+                        }
+                    }
+                    if ui.button("📁 Abrir pasta dos temas").clicked() {
+                        ui.close_menu();
+                        let _ = open_path(&store::themes_dir());
+                    }
+                    ui.separator();
+                    if ui.button("💾 Salvar  (Ctrl+S)").clicked() { self.save_now(); self.toast("Tema salvo"); ui.close_menu(); }
+                    if ui.button("⚙ Configurações…").clicked() { self.show_settings = true; ui.close_menu(); }
+                    ui.separator();
+                    if ui.button("Sair").clicked() { self.keep.store(false, Ordering::Relaxed); ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                });
+                ui.menu_button("Editar", |ui| {
+                    if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("⏪ Desfazer  (Ctrl+Z)")).clicked() { self.undo(); ui.close_menu(); }
+                    if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("⏩ Refazer  (Ctrl+Y)")).clicked() { self.redo(); ui.close_menu(); }
+                    ui.separator();
+                    for (a, t) in [(0, "📋 Copiar  (Ctrl+C)"), (1, "📥 Colar  (Ctrl+V)"), (2, "🗐 Duplicar  (Ctrl+D)"), (3, "🗑 Excluir  (Del)")] {
+                        if ui.button(t).clicked() {
+                            self.act(match a { 0 => canvas::Action::Copy, 1 => canvas::Action::Paste(egui::pos2(40.0, 40.0)), 2 => canvas::Action::Duplicate, _ => canvas::Action::Delete });
+                            ui.close_menu();
+                        }
+                    }
+                    if ui.button("Selecionar tudo  (Ctrl+A)").clicked() { self.sel = self.theme.widgets.iter().map(|w| w.id).collect(); ui.close_menu(); }
+                });
+                ui.menu_button("Exibir", |ui| {
+                    ui.checkbox(&mut self.canvas.grid, "Grade  (Ctrl+G)");
+                    ui.checkbox(&mut self.canvas.snap, "Encaixar na grade");
+                    ui.checkbox(&mut self.canvas.guides_on, "Guias inteligentes (Alt desativa)");
+                    ui.horizontal(|ui| { ui.label("Grade"); ui.add(egui::DragValue::new(&mut self.s.snap_grid).range(2.0..=100.0).suffix(" px")); });
+                    if ui.button("Ajustar zoom  (Ctrl+0)").clicked() { self.canvas.zoom = 1.0; self.canvas.pan = egui::Vec2::ZERO; ui.close_menu(); }
+                });
+                ui.menu_button("Painel", |ui| {
+                    let mut out = self.engine.output_enabled.load(Ordering::Relaxed);
+                    if ui.checkbox(&mut out, "Transmitir para o LCD").changed() {
+                        self.engine.output_enabled.store(out, Ordering::Relaxed);
+                        self.s.output_enabled = out;
+                    }
+                    if ui.button(if self.suspended { "💡 Ligar tela" } else { "🌙 Desligar tela" }).clicked() {
+                        self.suspended = !self.suspended;
+                        self.dev.send(if self.suspended { Cmd::Suspend } else { Cmd::Resume });
+                        ui.close_menu();
+                    }
+                });
+                ui.menu_button("Ajuda", |ui| {
+                    if ui.button("Atalhos e dicas").clicked() { self.show_help = true; ui.close_menu(); }
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let st = self.dev.status();
+                    let (col, txt) = match st.state {
+                        State::Ready => (Color32::from_rgb(80, 220, 120), format!("⏺ {:.0} fps · {} · fw {}", st.fps, st.serial, st.firmware)),
+                        State::Waking | State::Connecting => (Color32::from_rgb(255, 200, 60), format!("⏺ {}", st.message)),
+                        State::Suspended => (Color32::from_rgb(140, 140, 160), "⏺ tela desligada".into()),
+                        State::Searching => (Color32::from_rgb(160, 160, 160), "⏺ procurando LCD…".into()),
+                        State::Error => (Color32::from_rgb(255, 100, 90), format!("⏺ {}", st.message)),
+                    };
+                    ui.label(RichText::new(txt).color(col));
+                    ui.separator();
+                    let mut rot = self.s.rotation;
+                    egui::ComboBox::from_id_salt("rot").width(64.0).selected_text(format!("{rot}°")).show_ui(ui, |ui| {
+                        for d in [0u16, 90, 180, 270] {
+                            ui.selectable_value(&mut rot, d, format!("{d}°"));
+                        }
+                    });
+                    if rot != self.s.rotation {
+                        self.s.rotation = rot;
+                        self.dev.send(Cmd::Rotate(rot));
+                    }
+                    ui.label("Rotação");
+                    let mut b = self.s.brightness as f32;
+                    let r = ui.add(egui::Slider::new(&mut b, 0.0..=100.0).show_value(false));
+                    if r.changed() {
+                        self.s.brightness = b as u8;
+                    }
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        self.dev.send(Cmd::Brightness(self.s.brightness));
+                    }
+                    ui.label(format!("☀ {}%", self.s.brightness));
+                });
+            });
+        });
+    }
+
+    fn left_panel(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("left").resizable(true).default_width(230.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Temas");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("🗑").on_hover_text("Excluir tema").clicked() { self.modal = Modal::Delete; }
+                    if ui.small_button("✏").on_hover_text("Renomear").clicked() { self.modal = Modal::Rename(self.theme.name.clone()); }
+                    if ui.small_button("🗐").on_hover_text("Duplicar tema").clicked() {
+                        self.save_now();
+                        match store::duplicate_theme(&self.theme_id, &format!("{} (cópia)", self.theme.name)) {
+                            Ok(id) => { self.refresh_themes(); self.switch_theme(&id); }
+                            Err(e) => self.toast(format!("Falha: {e}")),
+                        }
+                    }
+                    if ui.small_button("➕").on_hover_text("Novo tema").clicked() { self.modal = Modal::NewTheme("Meu tema".into()); }
+                });
+            });
+            egui::ScrollArea::vertical().id_salt("themes").max_height(ui.available_height() * 0.35).show(ui, |ui| {
+                let mut go = None;
+                for e in &self.themes {
+                    if ui.selectable_label(e.id == self.theme_id, &e.name).clicked() && e.id != self.theme_id {
+                        go = Some(e.id.clone());
+                    }
+                }
+                if let Some(id) = go {
+                    self.switch_theme(&id);
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.heading("Camadas");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("⬇").on_hover_text("Recuar").clicked() { self.act(canvas::Action::Backward) }
+                    if ui.small_button("⬆").on_hover_text("Avançar").clicked() { self.act(canvas::Action::Forward) }
+                });
+            });
+            let errors = self.engine.errors.lock().unwrap().clone();
+            egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
+                let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                let mut click = None;
+                for w in self.theme.widgets.iter_mut().rev() {
+                    ui.horizontal(|ui| {
+                        let eye = if w.visible { "👁" } else { "–" };
+                        if ui.add(egui::Button::new(eye).small().frame(false)).on_hover_text("Mostrar/ocultar").clicked() { w.visible = !w.visible; }
+                        let lock = if w.locked { "🔒" } else { "🔓" };
+                        if ui.add(egui::Button::new(RichText::new(lock).weak()).small().frame(false)).on_hover_text("Travar").clicked() { w.locked = !w.locked; }
+                        if let Some((rid, buf)) = &mut self.rename_layer {
+                            if *rid == w.id {
+                                let r = ui.text_edit_singleline(buf);
+                                if r.lost_focus() {
+                                    w.name = buf.clone();
+                                    self.rename_layer = None;
+                                } else {
+                                    r.request_focus();
+                                }
+                                return;
+                            }
+                        }
+                        let mut txt = RichText::new(&w.name);
+                        if !w.visible { txt = txt.weak(); }
+                        if errors.contains_key(&w.id) { txt = txt.color(Color32::from_rgb(255, 120, 100)); }
+                        let r = ui.selectable_label(self.sel.contains(&w.id), txt).on_hover_text(w.kind.type_name());
+                        if r.double_clicked() {
+                            self.rename_layer = Some((w.id, w.name.clone()));
+                        } else if r.clicked() {
+                            click = Some(w.id);
+                        }
+                    });
+                }
+                if let Some(id) = click {
+                    if shift {
+                        if let Some(i) = self.sel.iter().position(|&x| x == id) { self.sel.remove(i); } else { self.sel.push(id); }
+                    } else {
+                        self.sel = vec![id];
+                    }
+                }
+            });
+        });
+    }
+
+    fn right_panel(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::right("right").resizable(true).default_width(340.0).min_width(300.0).show(ctx, |ui| {
+            ui.heading("Adicionar");
+            ui.horizontal_wrapped(|ui| {
+                for (k, label) in props::ADDABLE {
+                    if ui.button(*label).clicked() {
+                        self.add_widget(k);
+                    }
+                }
+            });
+            ui.separator();
+            let snap = self.hub.snapshot();
+            let errors = self.engine.errors.lock().unwrap().clone();
+            let (cw, chh) = (self.theme.width as f32, self.theme.height as f32);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let mut cx = props::Ctx {
+                    theme_dir: &self.dir,
+                    snap: &snap,
+                    fonts: &self.fonts,
+                    filter: &mut self.filter,
+                    font_filter: &mut self.font_filter,
+                    error: None,
+                    toast: &mut self.pending_toast,
+                    canvas_w: cw,
+                    canvas_h: chh,
+                };
+                if self.sel.len() == 1 {
+                    let id = self.sel[0];
+                    cx.error = errors.get(&id);
+                    if let Some(w) = self.theme.get_mut(id) {
+                        props::widget_props(ui, w, &mut cx);
+                    }
+                } else if self.sel.len() > 1 {
+                    ui.label(format!("{} itens selecionados", self.sel.len()));
+                    ui.label(RichText::new("Arraste no canvas para mover juntos; use o menu do botão direito para ordem, travar, duplicar.").weak());
+                    ui.horizontal_wrapped(|ui| {
+                        let ws: Vec<Widget> = self.theme.widgets.iter().filter(|w| self.sel.contains(&w.id)).cloned().collect();
+                        let l = ws.iter().map(|w| w.x).fold(f32::MAX, f32::min);
+                        let r = ws.iter().map(|w| w.x + w.w).fold(f32::MIN, f32::max);
+                        let t = ws.iter().map(|w| w.y).fold(f32::MAX, f32::min);
+                        let b = ws.iter().map(|w| w.y + w.h).fold(f32::MIN, f32::max);
+                        let mut f: Option<Box<dyn Fn(&mut Widget)>> = None;
+                        if ui.button("⬅ esquerda").clicked() { f = Some(Box::new(move |w| w.x = l)); }
+                        if ui.button("⬌ centro").clicked() { f = Some(Box::new(move |w| w.x = ((l + r - w.w) / 2.0).round())); }
+                        if ui.button("➡ direita").clicked() { f = Some(Box::new(move |w| w.x = r - w.w)); }
+                        if ui.button("⬆ topo").clicked() { f = Some(Box::new(move |w| w.y = t)); }
+                        if ui.button("⬍ meio").clicked() { f = Some(Box::new(move |w| w.y = ((t + b - w.h) / 2.0).round())); }
+                        if ui.button("⬇ base").clicked() { f = Some(Box::new(move |w| w.y = b - w.h)); }
+                        if let Some(f) = f {
+                            for w in self.theme.widgets.iter_mut().filter(|w| self.sel.contains(&w.id) && !w.locked) {
+                                f(w);
+                            }
+                        }
+                    });
+                } else {
+                    cx.error = errors.get(&0);
+                    props::theme_props(ui, &mut self.theme, &mut cx);
+                    ui.separator();
+                    ui.label(RichText::new("Sensores (clique para adicionar)").strong());
+                    ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filtrar…"));
+                    let f = self.filter.to_lowercase();
+                    let mut add: Option<String> = None;
+                    for id in &snap.order {
+                        let r = &snap.map[id];
+                        if !f.is_empty() && !r.label.to_lowercase().contains(&f) && !r.id.contains(&f) {
+                            continue;
+                        }
+                        if ui.add(egui::Button::new(format!("{}   {:.1} {}", r.label, r.value, r.unit)).frame(false)).on_hover_text(&r.id).clicked() {
+                            add = Some(r.id.clone());
+                        }
+                    }
+                    if let Some(sid) = add {
+                        let mut w = props::new_widget("sensor", cw / 2.0, chh / 2.0);
+                        if let WidgetKind::Sensor { sensor, .. } = &mut w.kind {
+                            *sensor = sid;
+                        }
+                        let id = self.theme.add(w);
+                        self.sel = vec![id];
+                    }
+                }
+            });
+        });
+    }
+
+    fn bottom_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let s = *self.engine.stats.lock().unwrap();
+                let d = self.dev.status();
+                ui.label(RichText::new(format!("render {:.1} fps · {:.1} ms · jpeg {:.1} ms {:.0} KB q{}", s.fps, s.render_ms, s.encode_ms, s.jpeg_kb, s.quality)).weak().small());
+                ui.separator();
+                ui.label(RichText::new(format!("usb {:.1} fps · {:.1} ms/quadro", d.fps, d.send_ms)).weak().small());
+                ui.separator();
+                let snap = self.hub.snapshot();
+                let src = if snap.sources.is_empty() { String::new() } else { format!(" ({})", snap.sources.join(", ")) };
+                ui.label(RichText::new(format!("{} sensores{src}", snap.order.len())).weak().small());
+                if cfg!(windows) && snap.get("cpu.temp").is_none() && !snap.order.is_empty() {
+                    ui.separator();
+                    if ui.add(egui::Button::new(RichText::new("⚠ CPU sem temperatura: como ativar").small().color(Color32::from_rgb(255, 200, 60))).frame(false)).clicked() {
+                        self.show_cpu_help = true;
+                    }
+                }
+                if self.theme != self.saved {
+                    ui.separator();
+                    ui.label(RichText::new("⏺ não salvo").small().color(Color32::from_rgb(255, 200, 60)));
+                }
+                if let Some((m, t)) = &self.toast {
+                    if t.elapsed() < Duration::from_secs(5) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(m).color(Color32::from_rgb(130, 200, 255))));
+                    }
+                }
+            });
+        });
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        egui::Window::new("Configurações").open(&mut open).resizable(false).default_width(460.0).show(ctx, |ui| {
+            egui::Grid::new("set").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("Qualidade JPEG");
+                if ui.add(egui::Slider::new(&mut self.s.jpeg_quality, 40..=100)).changed() {
+                    self.engine.quality.store(self.s.jpeg_quality as u32, Ordering::Relaxed);
+                }
+                ui.end_row();
+                ui.label("ffmpeg (vídeo)");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.s.ffmpeg).hint_text("automático").desired_width(240.0));
+                        if ui.button("…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                self.s.ffmpeg = p.to_string_lossy().to_string();
+                            }
+                        }
+                        if ui.button("Aplicar").clicked() {
+                            *self.engine.ffmpeg.lock().unwrap() = crate::ffmpeg_of(&self.s);
+                            self.engine.poke();
+                        }
+                    });
+                    let f = crate::ffmpeg_of(&self.s);
+                    ui.label(RichText::new(f.map(|p| format!("usando {}", p.display())).unwrap_or("não encontrado — vídeos não vão tocar".into())).small().weak());
+                });
+                ui.end_row();
+                ui.label("LibreHardwareMonitor");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.s.lhm_url).hint_text("http://127.0.0.1:8085").desired_width(240.0));
+                        if ui.button("Aplicar").clicked() {
+                            *self.hub.cfg.lock().unwrap() = crate::sensor_config(&self.s);
+                        }
+                    });
+                    ui.label(RichText::new("Temperaturas de CPU, placa-mãe, ventoinhas e líquido no Windows:\nLHM → Options → Remote Web Server → Run.").small().weak());
+                });
+                ui.end_row();
+                ui.label("Intervalo sensores");
+                if ui.add(egui::Slider::new(&mut self.s.sensor_interval_ms, 250..=5000).suffix(" ms")).changed() {
+                    *self.hub.cfg.lock().unwrap() = crate::sensor_config(&self.s);
+                }
+                ui.end_row();
+                ui.label("Idioma das datas");
+                egui::ComboBox::from_id_salt("loc").selected_text(&self.s.locale).show_ui(ui, |ui| {
+                    for l in ["pt_BR", "pt_PT", "en_US", "es_ES", "fr_FR", "de_DE", "it_IT"] {
+                        ui.selectable_value(&mut self.s.locale, l.to_string(), l);
+                    }
+                });
+                ui.end_row();
+                ui.label("Ao fechar a janela");
+                let mut k = self.s.keep_running_on_close;
+                if ui.checkbox(&mut k, "continuar transmitindo em segundo plano").changed() {
+                    self.s.keep_running_on_close = k;
+                    self.keep.store(k, Ordering::Relaxed);
+                }
+                ui.end_row();
+                ui.label("Inicialização");
+                let mut a = self.autostart;
+                if ui.checkbox(&mut a, "iniciar com o sistema (sem janela)").changed() {
+                    match autostart::set(a) {
+                        Ok(()) => self.autostart = a,
+                        Err(e) => self.toast(format!("Falha: {e}")),
+                    }
+                }
+                ui.end_row();
+                ui.label("Pasta de dados");
+                if ui.link(store::config_dir().display().to_string()).clicked() {
+                    let _ = open_path(&store::config_dir());
+                }
+                ui.end_row();
+            });
+            ui.label(RichText::new("Feche o TT LCD Screen original: só um programa pode usar o painel.").small().weak());
+        });
+        self.show_settings = open;
+    }
+
+    fn cpu_help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_cpu_help;
+        let snap = self.hub.snapshot();
+        egui::Window::new("Temperatura da CPU no Windows").open(&mut open).resizable(false).default_width(520.0).show(ctx, |ui| {
+            ui.label("O Windows não fornece a temperatura da CPU sem um driver de hardware. O TT LCD Screen oficial usa uma cópia licenciada do HWiNFO e roda como administrador para isso.");
+            if crate::cpu_sensor::bundled_lhm().is_some() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("O ttlcd já traz o LibreHardwareMonitor (código aberto). Ative uma vez:").strong());
+                ui.label("O Windows vai pedir permissão de administrador uma única vez. O LibreHardwareMonitor passa a iniciar junto com o Windows (minimizado), e na primeira vez ele pode pedir para instalar o driver PawnIO: aceite.");
+                if ui.button(RichText::new("🔥 Ativar temperatura da CPU agora").strong()).clicked() {
+                    match crate::cpu_sensor::enable() {
+                        Ok(()) => self.toast = Some(("Ativando… a temperatura aparece em alguns segundos".into(), Instant::now())),
+                        Err(e) => self.toast = Some((format!("Não ativado: {e}"), Instant::now())),
+                    }
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Alternativas (se preferir usar outro programa):").weak());
+            } else {
+                ui.label("O ttlcd lê automaticamente de um destes programas gratuitos quando ele estiver aberto (não precisa configurar nada):");
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Opção 1: HWiNFO").strong());
+            ui.label("Instale, abra em \"Sensors only\" e, em Settings, marque \"Shared Memory Support\". Para não precisar abrir sempre, marque também \"Auto Start\" e \"Minimize Sensors on Startup\".");
+            if ui.button("Baixar HWiNFO").clicked() {
+                let _ = open_url("https://www.hwinfo.com/download/");
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Opção 2: LibreHardwareMonitor (código aberto)").strong());
+            ui.label("Abra como administrador e ligue Options → Remote Web Server → Run (porta 8085). Para iniciar junto com o Windows: Options → Run On Windows Startup.");
+            if ui.button("Baixar LibreHardwareMonitor").clicked() {
+                let _ = open_url("https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases");
+            }
+            ui.add_space(8.0);
+            let st = if snap.get("cpu.temp").is_some() {
+                RichText::new(format!("✔ Funcionando: CPU {:.0} °C", snap.get("cpu.temp").unwrap().value)).color(Color32::from_rgb(80, 220, 120))
+            } else {
+                RichText::new(format!("Aguardando... fontes ativas: {}", if snap.sources.is_empty() { "nenhuma".into() } else { snap.sources.join(", ") })).weak()
+            };
+            ui.label(st);
+        });
+        self.show_cpu_help = open;
+    }
+
+    fn help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_help;
+        egui::Window::new("Atalhos e dicas").open(&mut open).show(ctx, |ui| {
+            ui.label("Canvas");
+            ui.monospace("Clique / Shift+clique   selecionar / adicionar à seleção\nArrastar no vazio      seleção por caixa\nArrastar alças         redimensionar (Shift mantém proporção)\nAlça redonda           girar (Shift: passos de 15°)\nAlt ao mover           desliga guias inteligentes\nSetas / Shift+setas    mover 1 px / 10 px\nCtrl+roda / botão meio zoom / mover a vista\nBotão direito          ordem, duplicar, travar, excluir");
+            ui.label("Editar");
+            ui.monospace("Ctrl+Z / Ctrl+Y   desfazer / refazer\nCtrl+C/X/V/D      copiar, recortar, colar, duplicar\nCtrl+A            selecionar tudo\nDel               excluir\nCtrl+S            salvar\nCtrl+G            grade");
+            ui.label("Texto dinâmico");
+            ui.monospace("{cpu.temp}       valor sem casas\n{cpu.temp:1}     1 casa decimal\n{gpu.usage:u}    com unidade\n{time:%H:%M}     hora   {date:%d/%m}  data");
+            ui.label("Arraste imagens, GIFs e vídeos para a janela para adicioná-los; arraste um theme.json para importar um tema.");
+        });
+        self.show_help = open;
+    }
+
+    fn modals(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        match &mut self.modal {
+            Modal::None => {}
+            Modal::NewTheme(name) => {
+                let mut create = false;
+                egui::Window::new("Novo tema").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.text_edit_singleline(name).request_focus();
+                    ui.horizontal(|ui| {
+                        create = ui.button("Criar").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Cancelar").clicked() { close = true; }
+                    });
+                });
+                if create {
+                    let t = Theme { name: name.clone(), ..Default::default() };
+                    match store::create_theme(&t) {
+                        Ok(id) => { self.refresh_themes(); self.switch_theme(&id); }
+                        Err(e) => self.toast(format!("Falha: {e}")),
+                    }
+                    close = true;
+                }
+            }
+            Modal::Rename(name) => {
+                let mut ok = false;
+                egui::Window::new("Renomear tema").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.text_edit_singleline(name).request_focus();
+                    ui.horizontal(|ui| {
+                        ok = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button("Cancelar").clicked() { close = true; }
+                    });
+                });
+                if ok {
+                    self.theme.name = name.clone();
+                    close = true;
+                    self.save_now();
+                    self.refresh_themes();
+                }
+            }
+            Modal::Delete => {
+                let mut del = false;
+                egui::Window::new("Excluir tema").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                    ui.label(format!("Excluir \"{}\" e suas mídias? Não dá para desfazer.", self.theme.name));
+                    ui.horizontal(|ui| {
+                        del = ui.button("Excluir").clicked();
+                        if ui.button("Cancelar").clicked() { close = true; }
+                    });
+                });
+                if del {
+                    let id = self.theme_id.clone();
+                    if self.themes.len() <= 1 {
+                        self.toast("Não é possível excluir o único tema");
+                    } else if let Err(e) = store::delete_theme(&id) {
+                        self.toast(format!("Falha: {e}"));
+                    } else {
+                        self.saved = self.theme.clone(); // avoid re-saving the deleted theme
+                        self.refresh_themes();
+                        if let Some(e) = self.themes.first().cloned() {
+                            self.theme_id.clear();
+                            self.switch_theme(&e.id);
+                        }
+                    }
+                    close = true;
+                }
+            }
+        }
+        if close {
+            self.modal = Modal::None;
+        }
+    }
+}
+
+fn open_url(u: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let c = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", u]).spawn();
+    #[cfg(not(windows))]
+    let c = std::process::Command::new("xdg-open").arg(u).spawn();
+    c.map(|_| ())
+}
+
+fn open_path(p: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let c = std::process::Command::new("explorer").arg(p).spawn();
+    #[cfg(not(windows))]
+    let c = std::process::Command::new("xdg-open").arg(p).spawn();
+    c.map(|_| ())
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_ipc(ctx);
+        self.first_run_prompt();
+        let before = self.theme.clone();
+
+        // preview texture from the render engine (same frame that goes to the LCD)
+        {
+            let p = self.engine.preview.lock().unwrap();
+            if p.seq != self.tex_seq && p.w > 0 {
+                let img = egui::ColorImage::from_rgba_premultiplied([p.w, p.h], &p.rgba);
+                self.tex_seq = p.seq;
+                match &mut self.tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => self.tex = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
+                }
+            }
+        }
+
+        self.top_bar(ctx);
+        self.bottom_bar(ctx);
+        self.left_panel(ctx);
+        self.right_panel(ctx);
+        let mut drop_at = None;
+        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+            let grid = self.s.snap_grid;
+            let out = self.canvas.ui(ui, self.tex.as_ref(), &mut self.theme, &mut self.sel, grid);
+            if let Some(a) = out.action {
+                self.act(a);
+            }
+            drop_at = out.drop_at;
+        });
+        self.handle_drops(ctx, drop_at);
+        self.keyboard(ctx);
+        self.settings_window(ctx);
+        self.help_window(ctx);
+        self.cpu_help_window(ctx);
+        self.modals(ctx);
+        if let Some(t) = self.pending_toast.take() {
+            self.toast(t);
+        }
+
+        if self.theme != before {
+            self.last_change = Instant::now();
+            self.push_engine();
+        }
+        self.commit_if_idle(ctx);
+        // autosave shortly after the last edit
+        if (self.theme != self.saved || self.s != self.saved_settings) && self.last_change.elapsed() > Duration::from_millis(1200) && !ctx.input(|i| i.pointer.any_down()) {
+            self.save_now();
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_now();
+        }
+        // repaint: fast while animating/interacting, slow otherwise (keeps CPU low)
+        let animated = self.theme.animated();
+        ctx.request_repaint_after(Duration::from_millis(if animated { 33 } else { 250 }));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_now();
+    }
+}

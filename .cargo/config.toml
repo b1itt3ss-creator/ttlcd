@@ -1,0 +1,4 @@
+# Windows GNU toolchain: use Rust's bundled MinGW linker/CRT (msvcrt) even when a system
+# MinGW (only needed for dlltool) is on PATH.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes"]

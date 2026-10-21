@@ -1,0 +1,11 @@
+#!/bin/sh
+# systemd system-sleep hook: switch the panel off before suspend and back on after resume.
+# Talks to the running ttlcd (GUI or --headless) over its local control socket.
+# Install: sudo install -m 755 ttlcd-sleep /usr/lib/systemd/system-sleep/ttlcd
+TTLCD=$(command -v ttlcd || ls /home/*/.local/bin/ttlcd 2>/dev/null | head -n1)
+[ -x "$TTLCD" ] || exit 0
+case "$1" in
+  pre)  "$TTLCD" ctl suspend >/dev/null 2>&1; sleep 1 ;;
+  post) "$TTLCD" ctl resume  >/dev/null 2>&1 ;;
+esac
+exit 0

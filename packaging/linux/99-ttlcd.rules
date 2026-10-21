@@ -1,0 +1,2 @@
+# Thermaltake LCD panels (vendor 264a): access for the logged-in user without root.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="264a", MODE="0660", TAG+="uaccess"
