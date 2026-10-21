@@ -48,6 +48,8 @@ pub enum Cmd {
     Resume,
     Raw(String, Option<String>),
     Shutdown,
+    /// stop the thread but leave the panel in real-time mode (hand-over to another process)
+    Release,
 }
 
 #[derive(Default)]
@@ -117,6 +119,29 @@ impl DeviceHandle {
             let _ = j.join();
         }
     }
+
+    /// Like `shutdown`, but never waits longer than `max` (the thread may be busy reconnecting).
+    pub fn shutdown_timeout(&self, max: Duration) {
+        self.stop_timeout(Cmd::Shutdown, max)
+    }
+
+    /// Stop without leaving real-time mode, so another process can take over without the
+    /// panel blinking. Waits at most `max`.
+    pub fn release(&self, max: Duration) {
+        self.stop_timeout(Cmd::Release, max)
+    }
+
+    fn stop_timeout(&self, c: Cmd, max: Duration) {
+        self.send(c);
+        if let Some(j) = self.join.lock().unwrap().take() {
+            let (tx, rx) = channel();
+            thread::spawn(move || {
+                let _ = j.join();
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(max);
+        }
+    }
 }
 
 struct Conn {
@@ -151,7 +176,7 @@ impl Worker {
 
     fn log(&self, m: &str) {
         if self.cfg.debug {
-            eprintln!("[device] {m}");
+            say_err!("[device] {m}");
         }
     }
 
@@ -177,7 +202,7 @@ impl Worker {
         let seq = c.seq;
         c.seq += 1;
         if debug {
-            eprintln!("[device] -> {cmd} {} seq {seq}", body.unwrap_or(""));
+            say_err!("[device] -> {cmd} {} seq {seq}", body.unwrap_or(""));
         }
         for r in p::to_reports(&p::pack_control(&p::build_request(cmd, seq, body, now_ms()))) {
             c.dev.write(&r).map_err(|e| e.to_string())?;
@@ -188,7 +213,7 @@ impl Worker {
             let n = c.dev.read_timeout(&mut buf, left.max(1)).map_err(|e| e.to_string())?;
             for r in c.reader.push(&buf[..n]) {
                 if debug {
-                    eprintln!("[device] <- {} ack {:?} {}", r.code, r.ack, &r.body.chars().take(160).collect::<String>());
+                    say_err!("[device] <- {} ack {:?} {}", r.code, r.ack, &r.body.chars().take(160).collect::<String>());
                 }
                 if r.ack == Some(seq + 1) {
                     return Ok(r);
@@ -312,6 +337,7 @@ impl Worker {
     /// Returns false when the thread should exit.
     fn handle_cmd(&mut self, c: Cmd) -> bool {
         match c {
+            Cmd::Release => return false,
             Cmd::Shutdown => {
                 if self.conn.is_some() && !self.suspended {
                     let _ = self.request("realtimeDisplay", Some(r#"{"enable":false}"#), Duration::from_millis(800));

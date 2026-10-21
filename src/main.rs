@@ -1,6 +1,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! ttlcd — lightweight replacement for Thermaltake "TT LCD Screen" (Linux + Windows).
 
+/// println!/eprintln! that never panic: on Windows the GUI-subsystem binary may have its
+/// output pipe closed early (e.g. PowerShell does not wait for GUI programs).
+macro_rules! say {
+    ($($t:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stdout(), $($t)*); }};
+}
+macro_rules! say_err {
+    ($($t:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stderr(), $($t)*); }};
+}
+
 mod autostart;
 mod cpu_sensor;
 mod device;
@@ -143,7 +152,7 @@ fn main() {
     let debug = args.iter().any(|a| a == "--debug");
     #[cfg(windows)]
     if args.iter().any(|a| !a.starts_with("--") || a == "--debug" || a == "--help") {
-        // CLI use from a console: attach to it so println! works with the GUI subsystem build
+        // CLI use from a console: attach to it so say! works with the GUI subsystem build
         unsafe {
             windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
         }
@@ -156,15 +165,15 @@ fn main() {
     let cmd = args.iter().find(|a| !a.starts_with("--") && Some(*a) != arg_value(&args, "--theme").as_ref() && Some(*a) != arg_value(&args, "--pid").as_ref()).cloned();
 
     match cmd.as_deref() {
-        Some("help") => println!("{HELP}"),
+        Some("help") => say!("{HELP}"),
         Some("list") => {
             for d in hid::enumerate(device::VENDOR) {
-                println!("{:04x}:{:04x}  sn={}  usage_page={:#06x}  {}  {}", d.vendor_id, d.product_id, d.serial, d.usage_page, d.product, d.path);
+                say!("{:04x}:{:04x}  sn={}  usage_page={:#06x}  {}  {}", d.vendor_id, d.product_id, d.serial, d.usage_page, d.product, d.path);
             }
         }
         Some("themes") => {
             for t in store::list_themes() {
-                println!("{:<24} {}", t.id, t.name);
+                say!("{:<24} {}", t.id, t.name);
             }
         }
         Some("sensors") => {
@@ -173,7 +182,7 @@ fn main() {
             let s = hub.snapshot();
             for id in &s.order {
                 let r = &s.map[id];
-                println!("{:<36} {:>10.2} {:<5} {}", r.id, r.value, r.unit, r.label);
+                say!("{:<36} {:>10.2} {:<5} {}", r.id, r.value, r.unit, r.label);
             }
         }
         Some("info") => {
@@ -186,16 +195,16 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             let st = d.status();
-            println!("estado: {:?} {}", st.state, st.message);
+            say!("estado: {:?} {}", st.state, st.message);
             if let Some(p) = &st.props {
-                println!("{}", serde_json::to_string_pretty(p).unwrap_or_default());
+                say!("{}", serde_json::to_string_pretty(p).unwrap_or_default());
             }
             d.shutdown();
         }
         Some("render") => {
             let id = args.get(1).cloned().unwrap_or_default();
             let out = args.get(2).cloned().unwrap_or("out.png".into());
-            let Some((t, dir)) = store::load_theme(&id) else { eprintln!("tema não encontrado: {id}"); std::process::exit(1) };
+            let Some((t, dir)) = store::load_theme(&id) else { say_err!("tema não encontrado: {id}"); std::process::exit(1) };
             let hub = sensors::SensorHub::start(sensor_config(&settings));
             std::thread::sleep(std::time::Duration::from_millis(2300));
             let mut r = render::Renderer::new(ffmpeg_of(&settings));
@@ -208,7 +217,7 @@ fn main() {
             let rt = t0.elapsed().as_secs_f32() * 100.0;
             let t1 = std::time::Instant::now();
             let j = render::encode_jpeg(&pm, settings.jpeg_quality);
-            println!("render {:.1} ms/quadro, jpeg {:.1} ms ({} KB), erros: {:?}", rt, t1.elapsed().as_secs_f32() * 1000.0, j.len() / 1024, r.errors);
+            say!("render {:.1} ms/quadro, jpeg {:.1} ms ({} KB), erros: {:?}", rt, t1.elapsed().as_secs_f32() * 1000.0, j.len() / 1024, r.errors);
             image::save_buffer(&out, pm.data(), pm.width(), pm.height(), image::ExtendedColorType::Rgba8).expect("png");
             std::fs::write(std::path::Path::new(&out).with_extension("jpg"), j).ok();
         }
@@ -220,16 +229,25 @@ fn main() {
         Some("ctl") => {
             let c = args.iter().filter(|a| !a.starts_with("--")).nth(1).cloned().unwrap_or("ping".into());
             match ipc::send(&c) {
-                Some(r) => println!("{r}"),
+                Some(r) => say!("{r}"),
                 None => {
-                    eprintln!("nenhuma instância do ttlcd em execução");
+                    say_err!("nenhuma instância do ttlcd em execução");
                     std::process::exit(1);
                 }
             }
         }
         _ if args.iter().any(|a| a == "--headless") => {
+            if args.iter().any(|a| a == "--after-gui") {
+                // started by the editor when its window closed: wait for it to exit
+                for _ in 0..50 {
+                    if ipc::send("ping").is_none() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
             if ipc::send("ping").is_some() {
-                eprintln!("ttlcd já está em execução (use 'ttlcd ctl quit' para encerrar)");
+                say_err!("ttlcd já está em execução (use 'ttlcd ctl quit' para encerrar)");
                 return;
             }
             let ipc_rx = ipc::listen(Arc::new(AtomicBool::new(false)));
@@ -244,7 +262,7 @@ fn main() {
                 std::thread::spawn(move || loop {
                     std::thread::sleep(std::time::Duration::from_secs(5));
                     let (s, d) = (*e2.stats.lock().unwrap(), d2.status());
-                    eprintln!("[ttlcd] {:?} render {:.1} fps ({:.1} ms + jpeg {:.1} ms, {:.0} KB q{}) | usb {:.1} fps {:.1} ms", d.state, s.fps, s.render_ms, s.encode_ms, s.jpeg_kb, s.quality, d.fps, d.send_ms);
+                    say_err!("[ttlcd] {:?} render {:.1} fps ({:.1} ms + jpeg {:.1} ms, {:.0} KB q{}) | usb {:.1} fps {:.1} ms", d.state, s.fps, s.render_ms, s.encode_ms, s.jpeg_kb, s.quality, d.fps, d.send_ms);
                 });
             }
             if let Some(secs) = arg_value(&args, "--duration").and_then(|s| s.parse::<u64>().ok()) {

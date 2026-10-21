@@ -53,16 +53,35 @@ pub fn run(settings: Settings, debug: bool) {
         }),
     );
     if let Err(e) = r {
-        eprintln!("erro na interface: {e}");
+        say_err!("erro na interface: {e}");
     }
     gui_flag.store(false, Ordering::Relaxed);
+    drop(rx);
+    // The native window is only destroyed when this process ends (eframe keeps it alive after
+    // run_native returns), so never keep working here: an un-pumped window is reported by
+    // Windows as "not responding". Hand the panel over to a lightweight headless process instead.
+    engine.stop();
     if keep.load(Ordering::Relaxed) {
-        let rx = rx.lock().unwrap().take();
-        crate::run_background(engine, dev, rx);
+        dev.release(Duration::from_millis(300));
+        let spawned = std::env::current_exe().and_then(|exe| {
+            let mut c = std::process::Command::new(exe);
+            c.args(["--headless", "--after-gui"]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                c.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            }
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+        });
+        if let Err(e) = spawned {
+            say_err!("não foi possível continuar em segundo plano: {e}");
+            dev.shutdown_timeout(Duration::from_millis(1500));
+        }
     } else {
-        engine.stop();
-        dev.shutdown();
+        dev.shutdown_timeout(Duration::from_millis(1500));
     }
+    // exit right away (also tears down the window)
+    std::process::exit(0);
 }
 
 fn load_active(s: &Settings) -> (Theme, PathBuf, String) {

@@ -100,3 +100,7 @@ src/engine.rs     ritmo de quadros por prazo, JPEG com qualidade adaptativa, pr�
 src/sensors/      sysinfo, hwmon, NVML, LibreHardwareMonitor
 src/gui/          editor (egui): canvas, propriedades, camadas, temas
 ```
+
+## Créditos
+
+Desenvolvido por [BI1t](https://github.com/BI1t), com engenharia reversa e código feitos em conjunto com o Claude (Anthropic).
