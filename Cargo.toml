@@ -4,7 +4,7 @@ version = "0.12.0"
 edition = "2021"
 description = "Lightweight cross-platform replacement for Thermaltake TT LCD Screen (AIO LCD, USB 264a:2348)"
 license = "MIT"
-repository = "https://github.com/BI1t/ttlcd"
+repository = "https://github.com/b1itt3ss-creator/ttlcd"
 
 [[bin]]
 name = "ttlcd"
