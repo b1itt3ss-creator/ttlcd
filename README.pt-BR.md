@@ -43,13 +43,14 @@ Baixe em **[Releases](https://github.com/b1itt3ss-creator/ttlcd/releases/latest)
 
 | Pacote | Conteúdo |
 |---|---|
+| `ttlcd-…-windows-x64-setup.exe` | **Instalador do Windows**: os mesmos arquivos do zip, atalho no menu Iniciar, opção de iniciar com o Windows e desinstalador |
 | `ttlcd-…-windows-x64.zip` | `ttlcd.exe`, `ffmpeg.exe` (vídeos) e `sensores/` (LibreHardwareMonitor, para a temperatura da CPU) |
 | `ttlcd-…-x86_64.AppImage` | **Linux, arquivo único**: `ttlcd` + `ffmpeg`. É só dar permissão de execução e abrir |
 | `ttlcd-…-linux-x64.tar.gz` | `ttlcd`, `ffmpeg` e o instalador (atalho no menu, regra udev, serviço) |
 
 ## Windows
 
-1. Extraia o zip numa pasta (por exemplo `C:\Programas\ttlcd`) e abra o `ttlcd.exe`.
+1. Rode o `ttlcd-…-windows-x64-setup.exe` (não precisa de administrador: instala em `%LOCALAPPDATA%\Programs\ttlcd` e pode iniciar o ttlcd com o Windows), ou extraia o zip numa pasta (por exemplo `C:\Programas\ttlcd`) e abra o `ttlcd.exe`.
 2. Feche o TT LCD Screen oficial antes: só um programa pode usar o painel por vez.
 3. **Temperatura da CPU**: o Windows só expõe esse dado a um driver de hardware. Na primeira execução, o ttlcd oferece **"Ativar temperatura da CPU"**:
    - o Windows pede permissão de administrador **uma única vez**;

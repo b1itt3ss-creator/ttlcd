@@ -943,7 +943,7 @@ impl App {
                     self.keep.store(k, Ordering::Relaxed);
                 }
                 ui.end_row();
-                ui.label(t("Minimize"));
+                ui.label(t("Startup"));
                 let mut a = self.autostart;
                 if ui.checkbox(&mut a, t("start with the system (no window)")).changed() {
                     match autostart::set(a) {
